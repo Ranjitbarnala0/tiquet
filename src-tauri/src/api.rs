@@ -278,6 +278,90 @@ fn here(st: &AppState, cmd: &str, a: Value) -> Result<Value> {
             let vat = settings::load(&conn)?.default_vat_bp;
             to(products::import(&mut conn, rows, vat)?)
         }
+        "products.low_stock" => {
+            st.user()?;
+            to(products::low_stock(&st.conn())?)
+        }
+        "products.stock.adjust" => {
+            let me = st.user()?;
+            let pid = id(&a)?;
+            let delta = a.get("delta").and_then(Value::as_i64);
+            let set_qty = a.get("setQty").and_then(Value::as_i64);
+            let note = a.get("note").or_else(|| a.get("reason")).and_then(Value::as_str).unwrap_or("ajuste");
+            to(products::adjust_stock(&st.conn(), pid, delta, set_qty, &me.name, note)?)
+        }
+        "products.stock.moves" => {
+            st.user()?;
+            let pid = a.get("productId").or_else(|| a.get("id")).and_then(Value::as_i64);
+            let limit = a.get("limit").and_then(Value::as_i64).unwrap_or(100);
+            to(products::stock_moves(&st.conn(), pid, limit)?)
+        }
+        "products.stock.export" => {
+            st.user()?;
+            let path = products::export_stock_csv(&st.conn())?;
+            hand_back(&path, json!({ "path": path.to_string_lossy() }))
+        }
+
+        "customers.list" => {
+            st.user()?;
+            let q = a.get("q").and_then(Value::as_str).unwrap_or_default();
+            to(tickets::customers_list(&st.conn(), q)?)
+        }
+        "customers.save" => {
+            st.user()?;
+            let row: tickets::CustomerRow = parse(a)?;
+            to(tickets::customer_save(&st.conn(), row)?)
+        }
+        "customers.delete" => {
+            st.user()?;
+            tickets::customer_delete(&st.conn(), id(&a)?)?;
+            Ok(json!({ "ok": true }))
+        }
+
+        "partners.list" => {
+            st.user()?;
+            to(crate::license::partners_bundle(&st.conn()))
+        }
+        "partners.refresh" => {
+            st.user()?;
+            let db = st.data_dir.join("tiquet.db");
+            let bundle = rusqlite::Connection::open(&db)
+                .ok()
+                .and_then(|conn| {
+                    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+                    crate::license::partners_refresh(&conn).ok()
+                })
+                .unwrap_or_else(|| crate::license::partners_bundle(&st.conn()));
+            to(bundle)
+        }
+        "partners.event" => {
+            st.user()?;
+            let pid = id(&a)?;
+            let kind = a.get("kind").and_then(Value::as_str).unwrap_or_default();
+            let slot = a.get("slot").and_then(Value::as_str).unwrap_or_default();
+            let screen = a.get("screen").and_then(Value::as_str).unwrap_or_default();
+            crate::license::partner_event(&st.conn(), pid, kind, slot, screen);
+            Ok(json!({ "ok": true }))
+        }
+        "partners.open" => {
+            st.user()?;
+            let url = a.get("url").and_then(Value::as_str).unwrap_or_default().trim();
+            let valid = url.starts_with("https://") && url.len() <= 300 && !url.chars().any(char::is_whitespace);
+            let opened = valid && st.desktop() && os::open(url);
+            Ok(json!({ "opened": opened }))
+        }
+
+        "desk.summary" => {
+            st.user()?;
+            let conn = st.conn();
+            let low_stock = products::low_stock(&conn)?.len() as i64;
+            let ready_repairs: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM repairs WHERE status = 'ready'",
+                [],
+                |r| r.get(0),
+            ).unwrap_or(0);
+            Ok(json!({ "lowStock": low_stock, "readyRepairs": ready_repairs }))
+        }
 
         "sale.preview" => {
             st.user()?;
@@ -491,6 +575,9 @@ fn here(st: &AppState, cmd: &str, a: Value) -> Result<Value> {
         }
         "repairs.create" => {
             let me = st.user()?;
+            if settings::load(&st.conn())?.training {
+                return fail("E_TRAINING_REAL");
+            }
             repair_create(st, &me, parse(a)?)
         }
         "repairs.update" => {
@@ -775,8 +862,12 @@ fn here(st: &AppState, cmd: &str, a: Value) -> Result<Value> {
             let float = a.get("floatCents").and_then(Value::as_i64).unwrap_or(0);
             let s = {
                 let conn = st.conn();
+                let s = settings::load(&conn)?;
+                if s.training {
+                    return fail("E_TRAINING_REAL");
+                }
                 cash::open(&conn, &me.name, float)?;
-                settings::load(&conn)?
+                s
             };
             log::info(format!("till opened by {} with {}", me.name, money::fmt(float)));
             printer::send_detached(&st.sink, &s, "cajon", &escpos::kick(&s));
@@ -788,10 +879,15 @@ fn here(st: &AppState, cmd: &str, a: Value) -> Result<Value> {
             let me = st.user()?;
             let cents = a.get("cents").and_then(Value::as_i64).unwrap_or(0);
             let reason = a.get("reason").and_then(Value::as_str).unwrap_or_default();
+            let client_id = a.get("clientId").and_then(Value::as_str);
             let s = {
                 let conn = st.conn();
-                cash::add_move(&conn, &me.name, cents, reason)?;
-                settings::load(&conn)?
+                let s = settings::load(&conn)?;
+                if s.training {
+                    return fail("E_TRAINING_REAL");
+                }
+                cash::add_move_id(&conn, &me.name, cents, reason, client_id)?;
+                s
             };
             log::info(format!("cash {} by {}: {reason}", money::fmt(cents), me.name));
             printer::send_detached(&st.sink, &s, "cajon", &escpos::kick(&s));
@@ -801,6 +897,9 @@ fn here(st: &AppState, cmd: &str, a: Value) -> Result<Value> {
         }
         "cash.close" => {
             let me = st.user()?;
+            if settings::load(&st.conn())?.training {
+                return fail("E_TRAINING_REAL");
+            }
             let counted = a.get("countedCents").and_then(Value::as_i64).unwrap_or(0);
             let note = a.get("note").and_then(Value::as_str).unwrap_or_default();
             let session = cash::close(&mut st.conn(), &me.name, counted, note)?;
@@ -1222,6 +1321,18 @@ struct PreviewIn {
     note: Option<String>,
     #[serde(default)]
     bill: bool,
+    #[serde(default)]
+    custom_number: Option<String>,
+    #[serde(default)]
+    custom_at: Option<String>,
+    #[serde(default)]
+    doc_title: Option<String>,
+    #[serde(default)]
+    tax_label: Option<String>,
+    #[serde(default)]
+    tax_note: Option<String>,
+    #[serde(default)]
+    vat_view: Option<VatView>,
 }
 
 fn preview(st: &AppState, a: PreviewIn) -> Result<Value> {
@@ -1238,21 +1349,29 @@ fn preview(st: &AppState, a: PreviewIn) -> Result<Value> {
     let mut lines = if a.sample { tickets::sample_lines(s.default_vat_bp) } else { tickets::clamp(a.lines) };
     repairs::canon(&conn, &mut lines)?;
     let totals = tickets::compute(&lines);
-    let payment_in = if a.sample { Some(PaymentIn { method: "cash".into(), tendered_cents: Some(5000), machine: None }) } else { a.payment };
+    let payment_in = if a.sample { Some(PaymentIn { method: "cash".into(), tendered_cents: Some(5000), machine: None, splits: None }) } else { a.payment };
     let (payment, payment_error) = match payment_in.map(|p| tickets::resolve_payment(&p, totals.total_cents)) {
         Some(Ok(p)) => (Some(p), None),
         Some(Err(e)) => (None, Some(e.0)),
         None => (None, None),
     };
-    let issued_at = tickets::correction_time(&conn, &s, a.replaces)?.unwrap_or_else(tickets::now);
+    let issued_at = a.custom_at.as_deref().map(str::trim).filter(|t| !t.is_empty() && verifactu::Env::of(&s).is_none()).map(str::to_string)
+        .or_else(|| tickets::correction_time(&conn, &s, a.replaces).ok().flatten())
+        .unwrap_or_else(tickets::now);
     let customer = a.customer.filter(|c| !c.is_empty());
     // as it will be kept: six lines at most
     let note = tickets::note_of(a.note.as_deref());
     let fiscal = customer.as_ref().is_some_and(tickets::Customer::is_fiscal);
     let tag = tickets::series_tag("sale", fiscal, s.training);
-    let (_, _, number) = tickets::next_number(&conn, &s.ticket_prefix, &tag, &issued_at)?;
+    let number = a.custom_number.as_deref().map(str::trim).filter(|n| !n.is_empty() && verifactu::Env::of(&s).is_none())
+        .map(str::to_string)
+        .unwrap_or_else(|| tickets::next_number(&conn, &s.ticket_prefix, &tag, &issued_at).map(|(_, _, n)| n).unwrap_or_default());
     let shop = ShopInfo::from_settings_for(&s, fiscal || a.bill);
     let qr = verifactu::preview_qr(&s, &number, &issued_at, totals.total_cents);
+    let vat_view = a.vat_view.or_else(|| a.show_vat.map(VatView::bill)).unwrap_or(if fiscal { VatView::Full } else { VatView::of(&s) });
+    let doc_title = a.doc_title.unwrap_or_default();
+    let tax_label = a.tax_label.unwrap_or_default();
+    let tax_note = a.tax_note.unwrap_or_default();
     let v = TicketView {
         shop: &shop,
         kind: "sale",
@@ -1264,13 +1383,16 @@ fn preview(st: &AppState, a: PreviewIn) -> Result<Value> {
         payment: payment.as_ref(),
         refund_of: None,
         reason: None,
-        vat: a.show_vat.map(VatView::bill).unwrap_or(if fiscal { VatView::Full } else { VatView::of(&s) }),
+        vat: vat_view,
         note: note.as_deref(),
         copy: false,
         voided: false,
         customer: customer.as_ref(),
         training: s.training,
         qr: qr.as_deref(),
+        doc_title: &doc_title,
+        tax_label: &tax_label,
+        tax_note: &tax_note,
     };
     Ok(json!({
         "lines": layout::ticket(&v, &s, logo.is_some()),
@@ -1303,6 +1425,18 @@ struct DraftIn {
     show_vat: Option<bool>,
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    custom_number: Option<String>,
+    #[serde(default)]
+    custom_at: Option<String>,
+    #[serde(default)]
+    doc_title: Option<String>,
+    #[serde(default)]
+    tax_label: Option<String>,
+    #[serde(default)]
+    tax_note: Option<String>,
+    #[serde(default)]
+    vat_view: Option<VatView>,
 }
 
 // What a bill being made looks like on A4: the next number, today, the
@@ -1321,12 +1455,19 @@ fn invoice_preview(st: &AppState, a: DraftIn) -> Result<Value> {
     let lines = if a.sample { crate::invoice::sample(&s).lines } else { tickets::clamp(a.lines) };
     let totals = tickets::compute(&lines);
     let customer = a.customer.filter(|c| !c.is_empty());
-    let issued_at = tickets::correction_time(&conn, &s, a.replaces)?.unwrap_or_else(tickets::now);
+    let issued_at = a.custom_at.as_deref().map(str::trim).filter(|t| !t.is_empty() && verifactu::Env::of(&s).is_none()).map(str::to_string)
+        .or_else(|| tickets::correction_time(&conn, &s, a.replaces).ok().flatten())
+        .unwrap_or_else(tickets::now);
     let fiscal = customer.as_ref().is_some_and(tickets::Customer::is_fiscal);
     let tag = tickets::series_tag("sale", fiscal, s.training);
-    let (_, _, number) = tickets::next_number(&conn, &s.ticket_prefix, &tag, &issued_at)?;
-    let method = a.payment.map(|p| p.method).filter(|m| !m.is_empty()).unwrap_or_else(|| "cash".into());
+    let number = a.custom_number.as_deref().map(str::trim).filter(|n| !n.is_empty() && verifactu::Env::of(&s).is_none())
+        .map(str::to_string)
+        .unwrap_or_else(|| tickets::next_number(&conn, &s.ticket_prefix, &tag, &issued_at).map(|(_, _, n)| n).unwrap_or_default());
+    let payment = a.payment.as_ref()
+        .and_then(|p| tickets::resolve_payment(p, totals.total_cents).ok())
+        .unwrap_or(tickets::Payment { method: "cash".into(), tendered_cents: totals.total_cents, change_cents: 0, machine: None, splits: None });
     let qr = verifactu::preview_qr(&s, &number, &issued_at, totals.total_cents);
+    let vat_view = a.vat_view.unwrap_or_else(|| VatView::bill(a.show_vat.unwrap_or(s.invoice_show_vat)));
     let rec = TicketRecord {
         id: 0,
         kind: "sale".into(),
@@ -1335,7 +1476,7 @@ fn invoice_preview(st: &AppState, a: DraftIn) -> Result<Value> {
         user_name: me.name,
         total_cents: totals.total_cents,
         item_count: totals.item_count,
-        payment: tickets::Payment { method, tendered_cents: totals.total_cents, change_cents: 0, machine: None },
+        payment,
         voided_at: None,
         voided_by: None,
         void_reason: None,
@@ -1346,7 +1487,7 @@ fn invoice_preview(st: &AppState, a: DraftIn) -> Result<Value> {
         vat: totals.vat.clone(),
         prints: Vec::new(),
         payment_changes: Vec::new(),
-        shop: ShopInfo { vat: Some(VatView::bill(a.show_vat.unwrap_or(s.invoice_show_vat))), ..ShopInfo::from_settings_for(&s, true) },
+        shop: ShopInfo { vat: Some(vat_view), ..ShopInfo::from_settings_for(&s, true) },
         customer,
         training: s.training,
         qr,
@@ -1355,6 +1496,9 @@ fn invoice_preview(st: &AppState, a: DraftIn) -> Result<Value> {
         replaces: None,
         replaced_by: None,
         note: tickets::note_of(a.note.as_deref()),
+        doc_title: a.doc_title.unwrap_or_default(),
+        tax_label: a.tax_label.unwrap_or_default(),
+        tax_note: a.tax_note.unwrap_or_default(),
     };
     let sheets = crate::invoice::invoice(&rec, logo.as_ref(), &crate::invoice::InvoiceOpts::of(&s, false));
     Ok(json!({ "sheets": sheets, "number": number, "totals": totals }))
@@ -1512,6 +1656,9 @@ fn refund_preview(st: &AppState, me: &SessionUser, r: &RefundIn) -> Result<Value
         customer: plan.original.customer.as_ref(),
         training: plan.original.training,
         qr: qr.as_deref(),
+        doc_title: &plan.original.doc_title,
+        tax_label: &plan.original.tax_label,
+        tax_note: &plan.original.tax_note,
     };
     let logo = settings::logo(&conn)?.is_some();
     Ok(json!({ "lines": layout::ticket(&v, &s, logo), "totals": plan.totals, "number": number }))

@@ -100,6 +100,8 @@ pub struct Row {
     pub deleted_by: Option<String>,
     pub deleted_at: Option<String>,
     pub delete_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splits: Option<crate::tickets::PaymentSplits>,
 }
 
 #[derive(Serialize, Debug, Default, PartialEq)]
@@ -405,6 +407,7 @@ pub fn rows(conn: &Connection, r: &Range, training: bool, deleted: bool) -> Resu
             deleted_by: e.deleted_by,
             deleted_at: e.deleted_at,
             delete_reason: e.delete_reason,
+            splits: None,
         });
     }
     let mut stmt = conn.prepare(
@@ -416,7 +419,8 @@ pub fn rows(conn: &Connection, r: &Range, training: bool, deleted: bool) -> Resu
                      WHEN EXISTS(SELECT 1 FROM ticket_prints p WHERE p.ticket_id = t.id AND p.status = 'unknown') THEN 'unknown'
                      WHEN EXISTS(SELECT 1 FROM ticket_prints p WHERE p.ticket_id = t.id) THEN 'failed'
                      ELSE 'none' END,
-                t.machine_id, t.machine_cost_cents
+                t.machine_id, t.machine_cost_cents,
+                t.split_cash_cents, t.split_card_cents, t.split_bizum_cents, t.split_transfer_cents
          FROM tickets t WHERE t.issued_at >= ?1 AND t.issued_at <= ?2 AND t.training = ?3 AND (?4 OR t.voided_at IS NULL)",
     )?;
     let tickets = stmt.query_map(params![from, to, training, deleted], |r| {
@@ -428,13 +432,20 @@ pub fn rows(conn: &Connection, r: &Range, training: bool, deleted: bool) -> Resu
         if refund {
             concept = format!("Devolución: {concept}");
         }
+        let pm: String = r.get(5)?;
+        let sp = crate::tickets::PaymentSplits {
+            cash_cents: r.get(16)?,
+            card_cents: r.get(17)?,
+            bizum_cents: r.get(18)?,
+            transfer_cents: r.get(19)?,
+        };
         Ok(Row {
             source: "ticket",
             id: r.get(0)?,
             at: r.get(1)?,
             concept,
             cents: r.get(4)?,
-            method: r.get(5)?,
+            method: pm.clone(),
             by_name: r.get(6)?,
             supplier: String::new(),
             supplier_nif: String::new(),
@@ -450,6 +461,7 @@ pub fn rows(conn: &Connection, r: &Range, training: bool, deleted: bool) -> Resu
             deleted_by: r.get(8)?,
             deleted_at: voided_at,
             delete_reason: r.get(9)?,
+            splits: if pm == "mixed" && !sp.is_zero() { Some(sp) } else { None },
         })
     })?;
     for t in tickets {
@@ -481,11 +493,18 @@ pub fn summary(rows: &[Row]) -> Summary {
                 s.purchase_count += 1;
             }
             _ => {
-                match r.method.as_str() {
-                    "cash" => s.cash_cents += r.cents,
-                    "card" => s.card_cents += r.cents,
-                    "bizum" => s.bizum_cents += r.cents,
-                    _ => s.other_cents += r.cents,
+                if let Some(sp) = r.splits {
+                    s.cash_cents += sp.cash_cents;
+                    s.card_cents += sp.card_cents;
+                    s.bizum_cents += sp.bizum_cents;
+                    s.other_cents += sp.transfer_cents;
+                } else {
+                    match r.method.as_str() {
+                        "cash" => s.cash_cents += r.cents,
+                        "card" => s.card_cents += r.cents,
+                        "bizum" => s.bizum_cents += r.cents,
+                        _ => s.other_cents += r.cents,
+                    }
                 }
                 s.machine_cost_cents += r.cost_cents;
                 if r.refund {
@@ -495,12 +514,20 @@ pub fn summary(rows: &[Row]) -> Summary {
                 }
             }
         }
-        if r.method == "cash" {
+        if let Some(sp) = r.splits {
+            s.drawer_cents += sp.cash_cents;
+        } else if r.method == "cash" {
             s.drawer_cents += r.cents;
         }
-        if r.source != "expense" && (r.machine.is_some() || r.method == "card") {
-            let (sales, recharges) = if r.source == "recharge" { (0, r.cents) } else { (r.cents, 0) };
-            count(&mut machines, r.machine.unwrap_or(0), sales, recharges, 1);
+        if r.source != "expense" {
+            if let Some(sp) = r.splits {
+                if sp.card_cents != 0 {
+                    count(&mut machines, r.machine.unwrap_or(0), sp.card_cents, 0, 1);
+                }
+            } else if r.machine.is_some() || r.method == "card" {
+                let (sales, recharges) = if r.source == "recharge" { (0, r.cents) } else { (r.cents, 0) };
+                count(&mut machines, r.machine.unwrap_or(0), sales, recharges, 1);
+            }
         }
     }
     s.total_cents = s.cash_cents + s.card_cents + s.bizum_cents + s.other_cents + s.recharge_cents;
@@ -514,8 +541,9 @@ pub fn summary(rows: &[Row]) -> Summary {
 pub fn machines_between(conn: &Connection, from: &str, to: &str) -> Result<Vec<MachineSum>> {
     let mut machines = BTreeMap::new();
     let mut stmt = conn.prepare(
-        "SELECT COALESCE(machine_id, 0), SUM(total_cents), COUNT(*) FROM tickets
-         WHERE payment_method = 'card' AND voided_at IS NULL AND training = 0 AND issued_at >= ?1 AND issued_at <= ?2 GROUP BY 1",
+        "SELECT COALESCE(machine_id, 0), SUM(CASE payment_method WHEN 'card' THEN total_cents ELSE split_card_cents END), COUNT(*) FROM tickets
+         WHERE ((payment_method = 'card') OR (payment_method = 'mixed' AND split_card_cents <> 0))
+           AND voided_at IS NULL AND training = 0 AND issued_at >= ?1 AND issued_at <= ?2 GROUP BY 1",
     )?;
     for r in stmt.query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
         let (id, cents, n): (i64, i64, i64) = r?;

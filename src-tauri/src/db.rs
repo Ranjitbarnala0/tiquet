@@ -557,6 +557,141 @@ CREATE TRIGGER tickets_frozen BEFORE UPDATE OF
 BEGIN SELECT RAISE(ABORT, 'issued tickets cannot be modified'); END;
 "#;
 
+// 1.15: full freedom billing (custom title, tax label/note, free doc type,
+// transfer & mixed split payments), optional stock/cost/category/unit on
+// products with stock_moves audit log, saved customers directory, and
+// idempotent cash_moves.
+const SCHEMA_V16: &str = r#"
+PRAGMA legacy_alter_table = 1;
+CREATE TABLE tickets_v16 (
+  id                   INTEGER PRIMARY KEY,
+  number               TEXT NOT NULL UNIQUE,
+  series               TEXT NOT NULL,
+  seq                  INTEGER NOT NULL,
+  issued_at            TEXT NOT NULL,
+  user_id              INTEGER NOT NULL REFERENCES users (id),
+  user_name            TEXT NOT NULL,
+  total_cents          INTEGER NOT NULL,
+  item_count           INTEGER NOT NULL,
+  payment_method       TEXT NOT NULL CHECK (payment_method IN ('cash', 'card', 'bizum', 'transfer', 'mixed')),
+  tendered_cents       INTEGER NOT NULL,
+  change_cents         INTEGER NOT NULL,
+  shop                 TEXT NOT NULL,
+  voided_at            TEXT,
+  voided_by            TEXT,
+  void_reason          TEXT,
+  kind                 TEXT NOT NULL DEFAULT 'sale' CHECK (kind IN ('sale', 'refund')),
+  refund_of            INTEGER REFERENCES tickets (id),
+  refund_reason        TEXT,
+  client_id            TEXT,
+  sealed               INTEGER NOT NULL DEFAULT 1,
+  customer_name        TEXT,
+  customer_nif         TEXT,
+  customer_address     TEXT,
+  training             INTEGER NOT NULL DEFAULT 0,
+  machine_id           INTEGER,
+  machine_cost_cents   INTEGER NOT NULL DEFAULT 0,
+  bill                 INTEGER NOT NULL DEFAULT 0,
+  replaces             INTEGER,
+  note                 TEXT,
+  customer_phone       TEXT,
+  customer_email       TEXT,
+  doc_title            TEXT NOT NULL DEFAULT '',
+  tax_label            TEXT NOT NULL DEFAULT '',
+  tax_note             TEXT NOT NULL DEFAULT '',
+  customer_doc_type    TEXT NOT NULL DEFAULT '',
+  split_cash_cents     INTEGER NOT NULL DEFAULT 0,
+  split_card_cents     INTEGER NOT NULL DEFAULT 0,
+  split_bizum_cents    INTEGER NOT NULL DEFAULT 0,
+  split_transfer_cents INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (series, seq)
+);
+
+INSERT INTO tickets_v16 (
+  id, number, series, seq, issued_at, user_id, user_name, total_cents, item_count,
+  payment_method, tendered_cents, change_cents, shop, voided_at, voided_by, void_reason,
+  kind, refund_of, refund_reason, client_id, sealed, customer_name, customer_nif,
+  customer_address, training, machine_id, machine_cost_cents, bill, replaces, note,
+  customer_phone, customer_email
+)
+SELECT
+  id, number, series, seq, issued_at, user_id, user_name, total_cents, item_count,
+  payment_method, tendered_cents, change_cents, shop, voided_at, voided_by, void_reason,
+  kind, refund_of, refund_reason, client_id, sealed, customer_name, customer_nif,
+  customer_address, training, machine_id, machine_cost_cents, bill, replaces, note,
+  customer_phone, customer_email
+FROM tickets;
+
+DROP TABLE tickets;
+ALTER TABLE tickets_v16 RENAME TO tickets;
+PRAGMA legacy_alter_table = 0;
+
+CREATE INDEX tickets_issued ON tickets (issued_at);
+CREATE INDEX tickets_refund_of ON tickets (refund_of);
+CREATE UNIQUE INDEX tickets_client ON tickets (client_id) WHERE client_id IS NOT NULL;
+CREATE INDEX tickets_training ON tickets (training);
+
+CREATE TRIGGER tickets_no_delete BEFORE DELETE ON tickets WHEN OLD.training = 0
+BEGIN SELECT RAISE(ABORT, 'issued tickets cannot be deleted'); END;
+
+CREATE TRIGGER tickets_frozen BEFORE UPDATE OF
+  id, number, series, seq, issued_at, user_id, user_name, total_cents, item_count,
+  shop, kind, refund_of, refund_reason, client_id,
+  customer_name, customer_nif, customer_address, customer_phone, customer_email,
+  training, bill, replaces, note, doc_title, tax_label, tax_note, customer_doc_type,
+  split_cash_cents, split_card_cents, split_bizum_cents, split_transfer_cents ON tickets
+BEGIN SELECT RAISE(ABORT, 'issued tickets cannot be modified'); END;
+
+CREATE TRIGGER tickets_sealed BEFORE UPDATE OF sealed ON tickets WHEN OLD.sealed <> 0
+BEGIN SELECT RAISE(ABORT, 'issued tickets cannot be modified'); END;
+
+CREATE TRIGGER tickets_void_once BEFORE UPDATE OF voided_at, voided_by, void_reason ON tickets
+WHEN OLD.voided_at IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'a voided ticket stays voided'); END;
+
+CREATE TRIGGER tickets_payment BEFORE UPDATE OF payment_method, tendered_cents, change_cents, machine_id, machine_cost_cents ON tickets
+WHEN OLD.voided_at IS NOT NULL OR NOT EXISTS (
+  SELECT 1 FROM ticket_payments p
+  WHERE p.ticket_id = OLD.id AND p.from_method = OLD.payment_method AND p.to_method = NEW.payment_method
+    AND p.to_machine IS NEW.machine_id
+    AND p.id = (SELECT MAX(id) FROM ticket_payments WHERE ticket_id = OLD.id))
+BEGIN SELECT RAISE(ABORT, 'a change of payment is written down first'); END;
+
+ALTER TABLE products ADD COLUMN stock_qty INTEGER;
+ALTER TABLE products ADD COLUMN min_stock INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE products ADD COLUMN cost_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE products ADD COLUMN category TEXT NOT NULL DEFAULT '';
+ALTER TABLE products ADD COLUMN unit TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE stock_moves (
+  id         INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products (id),
+  at         TEXT NOT NULL,
+  by_name    TEXT NOT NULL,
+  delta      INTEGER NOT NULL,
+  after_qty  INTEGER NOT NULL,
+  kind       TEXT NOT NULL CHECK (kind IN ('sale', 'refund', 'void', 'adjust', 'restock')),
+  ref_id     INTEGER,
+  note       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX stock_moves_product ON stock_moves (product_id, id DESC);
+
+CREATE TABLE customers (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL,
+  doc_type   TEXT NOT NULL DEFAULT '',
+  nif        TEXT NOT NULL DEFAULT '',
+  address    TEXT NOT NULL DEFAULT '',
+  phone      TEXT NOT NULL DEFAULT '',
+  email      TEXT NOT NULL DEFAULT '',
+  notes      TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime'))
+);
+
+ALTER TABLE cash_moves ADD COLUMN client_id TEXT;
+CREATE UNIQUE INDEX cash_moves_client ON cash_moves (client_id) WHERE client_id IS NOT NULL;
+"#;
+
 enum Step {
     Sql(&'static str),
     Code(fn(&Connection) -> Result<()>),
@@ -579,6 +714,7 @@ const MIGRATIONS: &[&[Step]] = &[
     &[Step::Sql(SCHEMA_V13)],
     &[Step::Sql(SCHEMA_V14)],
     &[Step::Sql(SCHEMA_V15)],
+    &[Step::Sql(SCHEMA_V16)],
 ];
 
 pub const VERSION: i64 = MIGRATIONS.len() as i64;
@@ -587,12 +723,16 @@ pub fn open(path: &Path) -> Result<Connection> {
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     fs::create_dir_all(&dir)?;
     let conn = Connection::open(path)?;
-    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.busy_timeout(Duration::from_secs(10))?;
     let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     // FULL: a sale that was answered as saved survives a power cut, so its
     // number can never be handed out twice
     conn.pragma_update(None, "synchronous", 2)?;
     conn.pragma_update(None, "foreign_keys", 1)?;
+    // Keep temp sorts in RAM, give SQLite a 16 MB page cache, and checkpoint WAL steadily
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "cache_size", -16000)?;
+    conn.pragma_update(None, "wal_autocheckpoint", 1000)?;
     check(&conn)?;
     migrate(&conn, Some(&dir.join("migraciones")))?;
     Ok(conn)
@@ -740,6 +880,8 @@ mod tests {
             method: "cash".into(),
             reason: String::new(),
             clock_ok: false,
+            restock: true,
+            client_id: None,
         };
         let r = crate::tickets::refund(&mut c, &user, &crate::settings::Settings::default(), &back).unwrap();
         assert_eq!((r.total_cents, r.refund_of.unwrap().number.as_str()), (-690, "T2026-000001"));

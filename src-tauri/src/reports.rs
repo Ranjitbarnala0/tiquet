@@ -88,6 +88,9 @@ pub struct Summary {
     pub changed: i64,
     pub changed_cents: i64,
     pub changes: Vec<ChangeRow>,
+    // internal gross margin for lines whose product has cost_cents > 0
+    pub cost_cents: i64,
+    pub margin_cents: i64,
 }
 
 pub fn summary(conn: &Connection, r: &Range) -> Result<Summary> {
@@ -108,7 +111,8 @@ fn collect(conn: &Connection, from: &str, to: &str, fill: Option<(NaiveDate, Nai
     let mut days: BTreeMap<String, (i64, i64)> = BTreeMap::new();
 
     let mut stmt = conn.prepare(
-        "SELECT number, issued_at, total_cents, item_count, payment_method, voided_at IS NOT NULL, kind = 'sale'
+        "SELECT number, issued_at, total_cents, item_count, payment_method, voided_at IS NOT NULL, kind = 'sale',
+                split_cash_cents, split_card_cents, split_bizum_cents, split_transfer_cents
          FROM tickets WHERE issued_at >= ?1 AND issued_at <= ?2 AND training = 0 ORDER BY id",
     )?;
     let rows = stmt.query_map(params![from, to], |r| {
@@ -120,12 +124,16 @@ fn collect(conn: &Connection, from: &str, to: &str, fill: Option<(NaiveDate, Nai
             r.get::<_, String>(4)?,
             r.get::<_, bool>(5)?,
             r.get::<_, bool>(6)?,
+            r.get::<_, i64>(7)?,
+            r.get::<_, i64>(8)?,
+            r.get::<_, i64>(9)?,
+            r.get::<_, i64>(10)?,
         ))
     })?;
     // counts are of sales; amounts are net of returns, so cash by method is
     // what the drawer should hold
     for row in rows {
-        let (number, at, total, items, method, voided, sale) = row?;
+        let (number, at, total, items, method, voided, sale, sc, sk, sb, st) = row?;
         if sale {
             if s.first_number.is_none() {
                 s.first_number = Some(number.clone());
@@ -145,9 +153,19 @@ fn collect(conn: &Connection, from: &str, to: &str, fill: Option<(NaiveDate, Nai
         }
         s.total_cents += total;
         s.items += items;
-        let m = methods.entry(method).or_default();
-        m.0 += sale as i64;
-        m.1 += total;
+        if method == "mixed" {
+            for (k, v) in [("cash", sc), ("card", sk), ("bizum", sb), ("transfer", st)] {
+                if v != 0 {
+                    let m = methods.entry(k.to_string()).or_default();
+                    m.0 += sale as i64;
+                    m.1 += v;
+                }
+            }
+        } else {
+            let m = methods.entry(method).or_default();
+            m.0 += sale as i64;
+            m.1 += total;
+        }
         let d = days.entry(at[..10].to_string()).or_default();
         d.0 += sale as i64;
         d.1 += total;
@@ -211,7 +229,18 @@ fn collect(conn: &Connection, from: &str, to: &str, fill: Option<(NaiveDate, Nai
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
-    for m in ["cash", "card", "bizum"] {
+    (s.cost_cents, s.margin_cents) = conn.query_row(
+        "SELECT COALESCE(SUM(l.qty * p.cost_cents), 0),
+                COALESCE(SUM(l.total_cents - l.qty * p.cost_cents), 0)
+         FROM ticket_lines l
+         JOIN tickets t ON t.id = l.ticket_id
+         JOIN products p ON p.id = l.product_id
+         WHERE t.voided_at IS NULL AND t.training = 0 AND t.issued_at >= ?1 AND t.issued_at <= ?2 AND p.cost_cents > 0",
+        params![from, to],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+
+    for m in ["cash", "card", "bizum", "transfer"] {
         if let Some((count, total)) = methods.remove(m) {
             s.by_method.push(MethodRow { method: m.into(), count, total_cents: total });
         }
@@ -414,15 +443,17 @@ mod tests {
         let user = SessionUser { id: 1, name: "Ana".into(), role: "admin".into() };
         let s = Settings::default();
         let line = |name: &str, qty, unit_cents| SaleLine { name: name.into(), qty, unit_cents, vat_bp: 2100, ..SaleLine::default() };
-        let cash = PaymentIn { method: "cash".into(), tendered_cents: None, machine: None };
+        let cash = PaymentIn { method: "cash".into(), tendered_cents: None, machine: None, splits: None };
         let sale = finalize(&mut conn, &user, &s, vec![line("Cable", 2, 690), line("=cmd|' /C calc'!A0", 1, 1000)], &cash).unwrap();
-        finalize(&mut conn, &user, &s, vec![line("Funda", 1, 995)], &PaymentIn { method: "card".into(), tendered_cents: None, machine: None }).unwrap();
+        finalize(&mut conn, &user, &s, vec![line("Funda", 1, 995)], &PaymentIn { method: "card".into(), tendered_cents: None, machine: None, splits: None }).unwrap();
         let back = RefundIn {
             id: sale.id,
             lines: vec![RefundLine { line_id: sale.lines[0].id.unwrap(), qty: 1 }],
             method: "cash".into(),
             reason: "roto".into(),
             clock_ok: false,
+            restock: true,
+            client_id: None,
         };
         let r = refund(&mut conn, &user, &s, &back).unwrap();
 
@@ -462,7 +493,7 @@ mod tests {
         .unwrap();
         let user = SessionUser { id: 1, name: "Jordi".into(), role: "cashier".into() };
         let line = |name: &str, qty, unit_cents, product_id| SaleLine { product_id, name: name.into(), qty, unit_cents, vat_bp: 2100, ..SaleLine::default() };
-        let cash = PaymentIn { method: "cash".into(), tendered_cents: None, machine: None };
+        let cash = PaymentIn { method: "cash".into(), tendered_cents: None, machine: None, splits: None };
         let t = finalize(&mut conn, &user, &Settings::default(), vec![line("Cable", 2, 500, Some(1)), line("Descuento", 1, -100, None)], &cash).unwrap();
         let day = t.issued_at[..10].to_string();
         let sum = summary(&conn, &Range { from: day.clone(), to: day }).unwrap();

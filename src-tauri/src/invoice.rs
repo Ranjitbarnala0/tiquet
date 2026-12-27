@@ -21,14 +21,71 @@ pub struct Sheet {
     pub items: Vec<Mark>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FontFace {
+    #[default]
+    Sans,
+    Serif,
+    Mono,
+}
+
+impl FontFace {
+    fn is_default(&self) -> bool {
+        *self == FontFace::Sans
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
 // What is drawn, in millimetres from the page's top left corner.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Mark {
     // y is the baseline
-    Text { x: f32, y: f32, pt: f32, bold: bool, align: Align, text: String },
-    Line { x1: f32, y1: f32, x2: f32, y2: f32, width: f32 },
-    // fill is a gray from 0 (black) to 1 (white)
-    Rect { x: f32, y: f32, w: f32, h: f32, fill: Option<f32>, stroke: bool },
+    Text {
+        x: f32,
+        y: f32,
+        pt: f32,
+        bold: bool,
+        align: Align,
+        text: String,
+        #[serde(default, skip_serializing_if = "FontFace::is_default")]
+        face: FontFace,
+        #[serde(default, skip_serializing_if = "is_false")]
+        invert: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+    Line {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        width: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+    // fill is a gray from 0 (black) to 1 (white); fill_rgb / stroke_rgb override
+    // with #rrggbb hex for modern editorial invoices; radius is corner radius in mm
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fill: Option<f32>,
+        stroke: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill_rgb: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke_rgb: Option<String>,
+        #[serde(default, skip_serializing_if = "is_zero_f32")]
+        radius: f32,
+    },
     // 1-bit: rows padded to whole bytes, most significant bit first, 1 black,
     // as settings::Logo::raster gives it
     Image { x: f32, y: f32, w: f32, h: f32, bits: Vec<u8>, px_w: u32, px_h: u32 },
@@ -41,7 +98,7 @@ pub enum Align {
     Center,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct InvoiceOpts {
     // under the totals: guarantee, returns, whatever the shop states; may
     // have several lines
@@ -51,19 +108,119 @@ pub struct InvoiceOpts {
     // a simplified invoice with the table of VAT per rate too; without it
     // the total says "IVA incluido". A full invoice always has the table.
     pub vat_table: bool,
+    // "executive" (Editorial Suizo), "minimal" (Atelier Clásico), or "classic" (Contemporáneo)
+    pub template: String,
+    // "sans", "serif", "mono", or "editorial" (serif name + sans body)
+    pub font: String,
+    // brand accent hex (#rrggbb); default pure editorial black & white (#111111)
+    pub accent: String,
+    // optional bank transfer / IBAN details shown beside totals
+    pub iban: String,
+}
+
+impl Default for InvoiceOpts {
+    fn default() -> Self {
+        InvoiceOpts {
+            terms: String::new(),
+            copy: false,
+            vat_table: false,
+            template: "executive".into(),
+            font: "sans".into(),
+            accent: "#111111".into(),
+            iban: String::new(),
+        }
+    }
 }
 
 impl InvoiceOpts {
     // as Ajustes has them
     pub fn of(s: &Settings, copy: bool) -> InvoiceOpts {
-        InvoiceOpts { terms: s.invoice_terms.clone(), copy, vat_table: s.invoice_vat_table }
+        InvoiceOpts {
+            terms: s.invoice_terms.clone(),
+            copy,
+            vat_table: s.invoice_vat_table,
+            template: s.bill_template.clone(),
+            font: s.bill_font.clone(),
+            accent: s.bill_accent.clone(),
+            iban: s.bill_iban.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Palette {
+    accent: String,
+    tint: String,
+    tint_mid: String,
+    ink: &'static str,
+    slate: &'static str,
+    muted: &'static str,
+    border: &'static str,
+    grid: &'static str,
+}
+
+fn parse_hex_u8(s: &str) -> Option<(u8, u8, u8)> {
+    let h = s.trim().strip_prefix('#')?;
+    if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+fn parse_hex_f32(s: &str) -> Option<(f32, f32, f32)> {
+    let (r, g, b) = parse_hex_u8(s)?;
+    Some((r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0))
+}
+
+fn mix_white(s: &str, amount: f32) -> String {
+    let (r, g, b) = parse_hex_u8(s).unwrap_or((17, 17, 17));
+    let blend = |c: u8| ((255.0 * (1.0 - amount) + c as f32 * amount).round().clamp(0.0, 255.0)) as u8;
+    format!("#{:02x}{:02x}{:02x}", blend(r), blend(g), blend(b))
+}
+
+impl Palette {
+    fn from_hex(raw: &str) -> Palette {
+        let accent = if parse_hex_u8(raw).is_some() { raw.trim().to_lowercase() } else { "#111111".into() };
+        let (r, g, b) = parse_hex_u8(&accent).unwrap_or((17, 17, 17));
+        let sat = r.max(g).max(b).saturating_sub(r.min(g).min(b));
+        if sat <= 24 {
+            // Pure luxury neutral monochrome (zero blueish cast)
+            Palette {
+                accent,
+                tint: "#f7f7f7".into(),
+                tint_mid: "#ededed".into(),
+                ink: "#111111",
+                slate: "#52525b",
+                muted: "#71717a",
+                border: "#d4d4d8",
+                grid: "#e4e4e7",
+            }
+        } else {
+            Palette {
+                accent: accent.clone(),
+                tint: mix_white(&accent, 0.048),
+                tint_mid: mix_white(&accent, 0.115),
+                ink: "#111111",
+                slate: "#4b5563",
+                muted: "#6b7280",
+                border: "#d4d4d8",
+                grid: "#e5e7eb",
+            }
+        }
     }
 }
 
 // What the page is called, as the receipt calls it: a full invoice has a
 // customer; without one it is a simplified invoice, or a plain ticket for a
 // shop with no NIF.
-fn title(rec: &TicketRecord) -> &'static str {
+fn title(rec: &TicketRecord) -> String {
+    let custom = rec.doc_title.trim();
+    if !custom.is_empty() {
+        return custom.to_uppercase();
+    }
     let fiscal = !rec.shop.nif.trim().is_empty();
     let full = rec.customer.as_ref().is_some_and(Customer::is_fiscal);
     match (full, rec.kind == "refund", fiscal) {
@@ -74,6 +231,7 @@ fn title(rec: &TicketRecord) -> &'static str {
         (false, false, false) => "TICKET",
         (false, true, false) => "TICKET DE DEVOLUCIÓN",
     }
+    .to_string()
 }
 
 const PAGE_W: f32 = 210.0;
@@ -322,12 +480,25 @@ struct Doc {
     // what heads the pages after the first
     shop: String,
     title: String,
+    name_face: FontFace,
+    body_face: FontFace,
+    template: String,
+    pal: Palette,
 }
 
 impl Doc {
     // for measuring a block before it is placed
     fn scratch() -> Doc {
-        Doc { sheets: vec![Sheet::default()], banner: String::new(), shop: String::new(), title: String::new() }
+        Doc {
+            sheets: vec![Sheet::default()],
+            banner: String::new(),
+            shop: String::new(),
+            title: String::new(),
+            name_face: FontFace::Sans,
+            body_face: FontFace::Sans,
+            template: "executive".into(),
+            pal: Palette::from_hex("#1e3a8a"),
+        }
     }
 
     fn put(&mut self, m: Mark) {
@@ -340,27 +511,61 @@ impl Doc {
     }
 
     fn text(&mut self, x: f32, y: f32, f: Font, align: Align, s: &str) {
+        self.text_styled(x, y, f, align, s, self.body_face, false, None);
+    }
+
+    fn text_color(&mut self, x: f32, y: f32, f: Font, align: Align, s: &str, color: &str) {
+        self.text_styled(x, y, f, align, s, self.body_face, false, Some(color.to_string()));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_styled(&mut self, x: f32, y: f32, f: Font, align: Align, s: &str, face: FontFace, invert: bool, color: Option<String>) {
         let text = clean(s);
         if !text.trim().is_empty() {
-            self.put(Mark::Text { x, y, pt: f.pt, bold: f.bold, align, text });
+            self.put(Mark::Text { x, y, pt: f.pt, bold: f.bold, align, text, face, invert, color });
         }
     }
 
     fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32) {
-        self.put(Mark::Line { x1, y1, x2, y2, width });
+        self.put(Mark::Line { x1, y1, x2, y2, width, color: None });
+    }
+
+    fn line_color(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: &str) {
+        self.put(Mark::Line { x1, y1, x2, y2, width, color: Some(color.to_string()) });
     }
 
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, fill: Option<f32>, stroke: bool) {
-        self.put(Mark::Rect { x, y, w, h, fill, stroke });
+        self.put(Mark::Rect { x, y, w, h, fill, stroke, fill_rgb: None, stroke_rgb: None, radius: 0.0 });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rect_rgb(&mut self, x: f32, y: f32, w: f32, h: f32, fill_rgb: Option<&str>, stroke_rgb: Option<&str>, radius: f32) {
+        self.put(Mark::Rect {
+            x,
+            y,
+            w,
+            h,
+            fill: None,
+            stroke: stroke_rgb.is_some(),
+            fill_rgb: fill_rgb.map(str::to_string),
+            stroke_rgb: stroke_rgb.map(str::to_string),
+            radius,
+        });
     }
 
     // Wrapped text whose first line's top is at y, x being the edge it is
     // aligned on. Returns the top of the line after it.
-    fn para(&mut self, x: f32, y: f32, width: f32, f: Font, align: Align, s: &str) -> f32 {
+    #[allow(clippy::too_many_arguments)]
+    fn para_color(&mut self, x: f32, y: f32, width: f32, f: Font, align: Align, s: &str, color: &str) -> f32 {
+        self.para_styled(x, y, width, f, align, s, self.body_face, Some(color))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn para_styled(&mut self, x: f32, y: f32, width: f32, f: Font, align: Align, s: &str, face: FontFace, color: Option<&str>) -> f32 {
         let width = if align == Align::Right { even(s, f, width) } else { width };
         let mut y = y;
         for l in wrap(s, f, width) {
-            self.text(x, y + f.ascent(), f, align, &l);
+            self.text_styled(x, y + f.ascent(), f, align, &l, face, false, color.map(str::to_string));
             y += f.lead();
         }
         y
@@ -373,20 +578,27 @@ impl Doc {
         self.sheets.push(Sheet::default());
         let mut y = TOP;
         if !self.banner.is_empty() {
-            let f = font(14.0, true);
+            let f = font(11.5, true);
             let banner = self.banner.clone();
-            self.rect(LEFT, y, RIGHT - LEFT, 9.0, Some(SHADE), false);
-            self.text(PAGE_W / 2.0, y + 4.5 + f.cap() / 2.0, f, Align::Center, &banner);
-            y += 13.0;
+            let pal = self.pal.clone();
+            if self.template == "classic" {
+                self.rect(LEFT, y, RIGHT - LEFT, 8.5, Some(SHADE), false);
+                self.text(PAGE_W / 2.0, y + 4.25 + f.cap() / 2.0, f, Align::Center, &banner);
+            } else {
+                self.rect_rgb(LEFT, y, RIGHT - LEFT, 8.5, Some(&pal.tint_mid), Some(&pal.accent), 2.0);
+                self.text_color(PAGE_W / 2.0, y + 4.25 + f.cap() / 2.0, f, Align::Center, &banner, &pal.accent);
+            }
+            y += 12.0;
         }
         if self.sheets.len() > 1 {
-            let f = font(10.0, true);
+            let f = font(9.5, true);
             let title = self.title.clone();
             let shop = fit(&self.shop, f, RIGHT - LEFT - f.width(&title) - 6.0);
-            self.text(LEFT, y + 4.0, f, Align::Left, &shop);
-            self.text(RIGHT, y + 4.0, f, Align::Right, &title);
-            self.line(LEFT, y + 6.5, RIGHT, y + 6.5, 0.2);
-            y += 11.0;
+            let pal = self.pal.clone();
+            self.text_styled(LEFT, y + 4.0, f, Align::Left, &shop, self.name_face, false, Some(pal.ink.to_string()));
+            self.text_color(RIGHT, y + 4.0, f, Align::Right, &title, &pal.accent);
+            self.line_color(LEFT, y + 6.5, RIGHT, y + 6.5, 0.25, pal.border);
+            y += 10.5;
         }
         y
     }
@@ -415,148 +627,249 @@ fn logo_mark(logo: &Logo, x: f32, y: f32) -> Option<Mark> {
     Some(Mark::Image { x, y, w: w * k, h: h * k, bits, px_w: logo.w, px_h: logo.h })
 }
 
-// The first page's top: the shop on the left under its logo; the title,
-// number, date and time on the right. Returns the y under both.
-fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool) -> f32 {
-    let (big, small) = (font(14.0, true), font(9.0, false));
-    let col = 92.0;
-    let mut l = y;
-    if let Some(m) = logo.and_then(|g| logo_mark(g, LEFT, y)) {
-        if let Mark::Image { h, .. } = m {
-            l += h + 4.0;
-        }
-        d.put(m);
-    }
+// Renders shop contact details cleanly without clutter or redundant fields.
+fn shop_meta_lines(d: &mut Doc, x: f32, mut y: f32, width: f32, rec: &TicketRecord, full: bool, pal: &Palette) -> f32 {
     let shop = &rec.shop;
-    let (name, legal) = names(shop);
-    let full = rec.customer.as_ref().is_some_and(Customer::is_fiscal);
+    let (_, legal) = names(shop);
     let show_legal = (full || shop.show_legal.unwrap_or(true)) && !legal.is_empty();
     let legal_bottom = shop.legal_bottom.unwrap_or(false);
-    l = d.para(LEFT, l, col, big, Align::Left, name) + 0.5;
-    if (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty() {
-        l = d.para(LEFT, l, col, font(9.5, true), Align::Left, shop.tagline.trim());
-    }
+    let small = font(8.6, false);
     if show_legal && !legal_bottom {
-        l = d.para(LEFT, l, col, small, Align::Left, legal);
+        y = d.para_color(x, y, width, small, Align::Left, legal, pal.slate);
     }
-    // a full invoice always names the shop's NIF and address, whatever the
-    // receipts show
     if !legal_bottom && !shop.nif.trim().is_empty() {
-        l = d.para(LEFT, l, col, small, Align::Left, &format!("NIF: {}", shop.nif.trim()));
+        y = d.para_color(x, y, width, small, Align::Left, &format!("NIF: {}", shop.nif.trim()), pal.slate);
     }
     for a in shop.address.lines().map(str::trim).filter(|a| !a.is_empty()) {
-        l = d.para(LEFT, l, col, small, Align::Left, a);
+        y = d.para_color(x, y, width, small, Align::Left, a, pal.slate);
     }
     if shop.show_phone.unwrap_or(true) && !shop.phone.trim().is_empty() {
-        l = d.para(LEFT, l, col, small, Align::Left, &format!("Tel. {}", shop.phone.trim()));
+        y = d.para_color(x, y, width, small, Align::Left, &format!("Tel. {}", shop.phone.trim()), pal.slate);
     }
     if (full || shop.show_email.unwrap_or(true)) && !shop.email.trim().is_empty() {
-        l = d.para(LEFT, l, col, small, Align::Left, &format!("Email: {}", shop.email.trim()));
+        y = d.para_color(x, y, width, small, Align::Left, shop.email.trim(), pal.slate);
     }
     if (full || shop.show_website.unwrap_or(true)) && !shop.website.trim().is_empty() {
-        l = d.para(LEFT, l, col, small, Align::Left, shop.website.trim());
+        y = d.para_color(x, y, width, small, Align::Left, shop.website.trim(), &pal.accent);
     }
     if legal_bottom {
         if show_legal && !shop.nif.trim().is_empty() {
-            l = d.para(LEFT, l, col, small, Align::Left, &format!("{legal} · NIF: {}", shop.nif.trim()));
+            y = d.para_color(x, y, width, small, Align::Left, &format!("{legal} · NIF: {}", shop.nif.trim()), pal.slate);
         } else if show_legal {
-            l = d.para(LEFT, l, col, small, Align::Left, legal);
+            y = d.para_color(x, y, width, small, Align::Left, legal, pal.slate);
         } else if !shop.nif.trim().is_empty() {
-            l = d.para(LEFT, l, col, small, Align::Left, &format!("NIF: {}", shop.nif.trim()));
+            y = d.para_color(x, y, width, small, Align::Left, &format!("NIF: {}", shop.nif.trim()), pal.slate);
         }
     }
     for note in shop.header_note.lines().map(str::trim).filter(|n| !n.is_empty()) {
-        l = d.para(LEFT, l, col, small, Align::Left, note);
+        y = d.para_color(x, y, width, small, Align::Left, note, pal.muted);
     }
-
-    // the title as big as fits beside COPIA, its capitals level with the shop's
-    let refund = rec.kind == "refund";
-    let title = title(rec);
-    let width = 80.0;
-    let stamp = font(10.0, true);
-    let stamp_w = stamp.width("COPIA") + 4.0;
-    let room = if copy { width - stamp_w - 4.0 } else { width };
-    let t = font(20f32.min(room / text_width_mm(title, 1.0, true)), true);
-    let base = y + big.ascent() - big.cap() + t.cap();
-    d.text(RIGHT, base, t, Align::Right, title);
-    if copy {
-        let x = RIGHT - t.width(title) - 4.0 - stamp_w;
-        let mid = base - t.cap() / 2.0;
-        d.rect(x, mid - 3.25, stamp_w, 6.5, None, true);
-        d.text(x + stamp_w / 2.0, mid + stamp.cap() / 2.0, stamp, Align::Center, "COPIA");
-    }
-    let (label, value) = (font(9.0, false), font(10.0, true));
-    let mut r = base + 3.0;
-    let day = date(&rec.issued_at);
-    let time = rec.issued_at.get(11..16).unwrap_or_default();
-    for (k, v) in [("Número", rec.number.as_str()), ("Fecha", day.as_str()), ("Hora", time)] {
-        d.text(RIGHT - 62.0, r + value.ascent(), label, Align::Left, k);
-        d.text(RIGHT, r + value.ascent(), value, Align::Right, v);
-        r += value.lead();
-    }
-    // a rectifying invoice names the one it corrects and why
-    if refund {
-        r += 1.5;
-        if let Some(t) = &rec.refund_of {
-            let s = format!("Rectifica a: {} del {}", t.number, date(&t.issued_at));
-            r = d.para(RIGHT, r, width, label, Align::Right, &s);
-        }
-        if let Some(m) = rec.refund_reason.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-            r = d.para(RIGHT, r, width, label, Align::Right, &format!("Motivo: {m}"));
-        }
-    }
-    l.max(r) + 6.0
+    y
 }
 
-// Who it is made out to, in a box, and beside it the AEAT's QR: it goes at
-// the start of the invoice, before what was sold, as on the receipt,
-// labelled above and with VERI*FACTU under it.
+// 3 distinct 2027 editorial mastheads (no clutter: only Número & Fecha, never Hora).
+fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool) -> f32 {
+    let exec = d.template == "executive";
+    let minimal = d.template == "minimal";
+    let pal = d.pal.clone();
+    let name_face = d.name_face;
+    let body_face = d.body_face;
+    let shop = &rec.shop;
+    let (name, _) = names(shop);
+    let full = rec.customer.as_ref().is_some_and(Customer::is_fiscal);
+    let refund = rec.kind == "refund";
+    let title = title(rec);
+    let day = date(&rec.issued_at);
+    let (label, value) = (font(8.2, false), font(9.2, true));
+    let stamp = font(8.0, true);
+    let stamp_w = stamp.width("COPIA") + 4.5;
+
+    // Design 3 — Contemporáneo (`classic`): solid high-contrast architectural header block
+    if !exec && !minimal {
+        let has_tag = (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty();
+        let band_h = if has_tag { 23.0 } else { 19.0 };
+        d.rect_rgb(LEFT, y, RIGHT - LEFT, band_h, Some(&pal.accent), None, 0.0);
+        let big = font(18.5, true);
+        let name_y = y + if has_tag { 10.6 } else { band_h / 2.0 + big.cap() / 2.0 };
+        d.text_styled(LEFT + 7.0, name_y, big, Align::Left, name, name_face, true, None);
+        if has_tag {
+            d.text_styled(LEFT + 7.0, name_y + 5.8, font(8.6, false), Align::Left, shop.tagline.trim(), body_face, true, None);
+        }
+        let room = if copy { 68.0 - stamp_w - 3.5 } else { 68.0 };
+        let t = font(15.0f32.min(room / text_width_mm(&title, 1.0, true)), true);
+        d.text_styled(RIGHT - 7.0, name_y, t, Align::Right, &title, name_face, true, None);
+        if copy {
+            let x = RIGHT - 7.0 - t.width(&title) - 3.5 - stamp_w;
+            let mid = name_y - t.cap() / 2.0;
+            d.rect_rgb(x, mid - 2.7, stamp_w, 5.4, None, Some("#ffffff"), 0.8);
+            d.text_styled(x + stamp_w / 2.0, mid + stamp.cap() / 2.0, stamp, Align::Center, "COPIA", body_face, true, None);
+        }
+        d.text_styled(RIGHT - 7.0, name_y + 5.8, font(9.0, false), Align::Right, &format!("Nº {}", rec.number), body_face, true, None);
+
+        let mut l = y + band_h + 6.0;
+        if let Some(m) = logo.and_then(|g| logo_mark(g, LEFT, l)) {
+            if let Mark::Image { h, .. } = m {
+                l += h + 3.0;
+            }
+            d.put(m);
+        }
+        l = shop_meta_lines(d, LEFT, l, 82.0, rec, full, &pal);
+        let mut r = y + band_h + 6.0;
+        d.text_color(RIGHT - 48.0, r + value.ascent(), label, Align::Left, "Número", pal.muted);
+        d.text_color(RIGHT, r + value.ascent(), value, Align::Right, &rec.number, pal.ink);
+        r += value.lead() + 0.6;
+        d.text_color(RIGHT - 48.0, r + value.ascent(), label, Align::Left, "Fecha", pal.muted);
+        d.text_color(RIGHT, r + value.ascent(), value, Align::Right, &day, pal.ink);
+        r += value.lead();
+        if refund {
+            r += 1.5;
+            if let Some(tref) = &rec.refund_of {
+                r = d.para_color(RIGHT, r, 74.0, label, Align::Right, &format!("Rectifica a: {} del {}", tref.number, date(&tref.issued_at)), pal.slate);
+            }
+            if let Some(m) = rec.refund_reason.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                r = d.para_color(RIGHT, r, 74.0, label, Align::Right, &format!("Motivo: {m}"), pal.slate);
+            }
+        }
+        let bot = l.max(r) + 2.5;
+        d.line_color(LEFT, bot, RIGHT, bot, 0.2, pal.border);
+        return bot + 6.0;
+    }
+
+    // Design 1 (`executive` Editorial Suizo) & Design 2 (`minimal` Atelier Clásico)
+    let big = font(if exec { 20.5 } else { 19.5 }, true);
+    let col = 96.0;
+    let mut l = y;
+    if let Some(m) = logo.and_then(|g| logo_mark(g, LEFT, y)) {
+        if let Mark::Image { h, .. } = m {
+            l += h + 3.0;
+        }
+        d.put(m);
+    }
+    l = d.para_styled(LEFT, l, col, big, Align::Left, name, name_face, Some(pal.ink)) + 0.8;
+    if (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty() {
+        l = d.para_color(LEFT, l, col, font(8.8, false), Align::Left, shop.tagline.trim(), if exec { pal.muted } else { &pal.accent }) + 1.0;
+    }
+    l = shop_meta_lines(d, LEFT, l, col, rec, full, &pal);
+
+    let width = 76.0;
+    let room = if copy { width - stamp_w - 3.5 } else { width };
+    let t = font((if exec { 16.5f32 } else { 15.5f32 }).min(room / text_width_mm(&title, 1.0, true)), true);
+    let title_base = y + t.cap() + 1.0;
+    d.text_styled(RIGHT, title_base, t, Align::Right, &title, name_face, false, Some(pal.accent.clone()));
+    if copy {
+        let x = RIGHT - t.width(&title) - 3.5 - stamp_w;
+        let mid = title_base - t.cap() / 2.0;
+        d.rect_rgb(x, mid - 2.7, stamp_w, 5.4, None, Some(&pal.accent), 0.8);
+        d.text_color(x + stamp_w / 2.0, mid + stamp.cap() / 2.0, stamp, Align::Center, "COPIA", &pal.accent);
+    }
+    let mut r = title_base + 5.5;
+    for (k, v) in [("Número", rec.number.as_str()), ("Fecha", day.as_str())] {
+        d.text_color(RIGHT - 52.0, r + value.ascent(), label, Align::Left, k, pal.muted);
+        d.text_color(RIGHT, r + value.ascent(), value, Align::Right, v, pal.ink);
+        r += value.lead() + 0.5;
+    }
+    if refund {
+        r += 1.5;
+        if let Some(tref) = &rec.refund_of {
+            r = d.para_color(RIGHT, r, width, label, Align::Right, &format!("Rectifica a: {} del {}", tref.number, date(&tref.issued_at)), pal.slate);
+        }
+        if let Some(m) = rec.refund_reason.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            r = d.para_color(RIGHT, r, width, label, Align::Right, &format!("Motivo: {m}"), pal.slate);
+        }
+    }
+    let bottom = l.max(r) + 4.5;
+    if exec {
+        // Authoritative single Swiss horizontal rule
+        d.line_color(LEFT, bottom, RIGHT, bottom, 0.85, &pal.accent);
+        bottom + 7.5
+    } else {
+        // Atelier classic double hairline rule
+        d.line_color(LEFT, bottom, RIGHT, bottom, 0.55, &pal.accent);
+        d.line_color(LEFT, bottom + 1.1, RIGHT, bottom + 1.1, 0.16, pal.border);
+        bottom + 7.5
+    }
+}
+
+// Client info cleanly laid out without clunky boxes, plus VERI*FACTU QR only when active.
 fn customer(d: &mut Doc, y: f32, rec: &TicketRecord) -> f32 {
-    let (w, pad, band) = (100.0, 3.0, 6.0);
-    let inner = w - 2.0 * pad;
-    let (name, body, head) = (font(10.5, true), font(9.5, false), font(8.0, true));
-    // a simplified invoice is made out to nobody: no box at all
+    let exec = d.template == "executive";
+    let minimal = d.template == "minimal";
+    let pal = d.pal.clone();
+    let (name, body, head) = (font(11.0, true), font(8.9, false), font(7.4, true));
     let mut bottom = y;
+    let has_qr = rec.qr.is_some();
     if let Some(c) = rec.customer.as_ref().filter(|c| !c.is_empty()) {
-        let mut lines: Vec<(Font, String)> = Vec::new();
-        let mut add = |f: Font, s: &str| lines.extend(wrap(s, f, inner).into_iter().map(|l| (f, l)));
+        let w = if has_qr { 126.0 } else { RIGHT - LEFT };
+        let mut lines: Vec<(Font, String, &'static str)> = Vec::new();
+        let mut add = |f: Font, s: &str, col: &'static str| lines.extend(wrap(s, f, w - 6.0).into_iter().map(|l| (f, l, col)));
         if !c.name.trim().is_empty() {
-            add(name, &c.name);
+            add(name, &c.name, pal.ink);
         }
         if !c.nif.trim().is_empty() {
-            add(body, &format!("NIF: {}", c.nif.trim()));
+            let doc_lbl = match c.doc_type.trim() {
+                "" | "DNI/NIE" | "NIF" => "NIF",
+                other => other,
+            };
+            add(body, &format!("{doc_lbl}: {}", c.nif.trim()), pal.slate);
         }
         if !c.phone.trim().is_empty() {
-            add(body, &format!("Tel.: {}", c.phone.trim()));
+            add(body, &format!("Tel.: {}", c.phone.trim()), pal.slate);
         }
         if !c.email.trim().is_empty() {
-            add(body, &format!("Email: {}", c.email.trim()));
+            add(body, &format!("Email: {}", c.email.trim()), pal.slate);
         }
         for a in c.address.lines().map(str::trim).filter(|a| !a.is_empty()) {
-            add(body, a);
+            add(body, a, pal.slate);
         }
-        let h = band + 2.0 + lines.iter().map(|(f, _)| f.lead()).sum::<f32>() + 1.5;
-        d.rect(LEFT, y, w, band, Some(SHADE), false);
-        d.text(LEFT + pad, y + band / 2.0 + head.cap() / 2.0, head, Align::Left, "Cliente");
-        d.rect(LEFT, y, w, h, None, true);
-        let mut t = y + band + 2.0;
-        for (f, l) in &lines {
-            d.text(LEFT + pad, t + f.ascent(), *f, Align::Left, l);
-            t += f.lead();
+        let body_h: f32 = lines.iter().map(|(f, _, _)| f.lead()).sum();
+        if exec {
+            // Swiss editorial: borderless with crisp left vertical rule
+            let h = head.lead() + 1.0 + body_h;
+            d.line_color(LEFT, y + 0.5, LEFT, y + h - 0.5, 0.55, &pal.accent);
+            d.text_color(LEFT + 4.5, y + head.ascent(), head, Align::Left, "Cliente", pal.muted);
+            let mut t = y + head.lead() + 1.0;
+            for (f, l, col) in &lines {
+                d.text_color(LEFT + 4.5, t + f.ascent(), *f, Align::Left, l, col);
+                t += f.lead();
+            }
+            bottom = y + h;
+        } else if minimal {
+            // Atelier fine-lined ledger band
+            let h = 2.8 + head.lead() + 0.8 + body_h + 2.8;
+            d.text_color(LEFT, y + 2.8 + head.ascent(), head, Align::Left, "Cliente", &pal.accent);
+            let mut t = y + 2.8 + head.lead() + 0.8;
+            for (f, l, col) in &lines {
+                d.text_color(LEFT, t + f.ascent(), *f, Align::Left, l, col);
+                t += f.lead();
+            }
+            d.line_color(LEFT, y + h, RIGHT, y + h, 0.2, pal.border);
+            bottom = y + h;
+        } else {
+            // Contemporáneo: clean side accent bar on white
+            let h = head.lead() + 1.0 + body_h + 1.0;
+            d.rect_rgb(LEFT, y, 1.4, h, Some(&pal.accent), None, 0.0);
+            d.text_color(LEFT + 4.8, y + head.ascent(), head, Align::Left, "Cliente", &pal.accent);
+            let mut t = y + head.lead() + 1.0;
+            for (f, l, col) in &lines {
+                d.text_color(LEFT + 4.8, t + f.ascent(), *f, Align::Left, l, col);
+                t += f.lead();
+            }
+            bottom = y + h;
         }
-        bottom = y + h;
     }
     if let Some(rows) = rec.qr.as_deref().and_then(verifactu::qr_rows) {
         let x = RIGHT - QR;
-        d.text(x + QR / 2.0, y + head.cap(), head, Align::Center, "QR tributario:");
-        // white all round, four modules and more, as a reader needs
+        d.text_color(x + QR / 2.0, y + head.cap(), head, Align::Center, "QR tributario:", pal.muted);
         let top = y + head.cap() + 4.0;
         modules(d, x, top, &rows);
         let under = top + QR + 3.5 + head.cap();
-        d.text(x + QR / 2.0, under, head, Align::Center, "VERI*FACTU");
+        d.text_color(x + QR / 2.0, under, head, Align::Center, "VERI*FACTU", pal.ink);
         bottom = bottom.max(under + 1.0);
     }
-    bottom + 7.0
+    if bottom == y {
+        return y;
+    }
+    bottom + 8.0
 }
 
 // the QR's dark modules as filled squares, each run along a row as one
@@ -579,126 +892,219 @@ fn modules(d: &mut Doc, x: f32, y: f32, rows: &[String]) {
     }
 }
 
-// the lines table's shaded heading, on every page that has rows
+// the lines table's heading bar, on every page that has rows
 fn table_head(d: &mut Doc, y: f32, view: VatView) -> f32 {
-    let f = font(8.0, true);
+    let f = font(7.9, true);
+    let exec = d.template == "executive";
+    let minimal = d.template == "minimal";
+    let pal = d.pal.clone();
+    let face = d.body_face;
+    let txt_col = if exec || !minimal { Some(pal.accent.clone()) } else { Some(pal.ink.to_string()) };
     if view == VatView::None {
-        let h = 7.0;
-        d.rect(LEFT, y, RIGHT - LEFT, h, Some(SHADE), false);
+        let h = 7.6;
+        if exec {
+            d.line_color(LEFT, y, RIGHT, y, 0.7, &pal.accent);
+            d.line_color(LEFT, y + h, RIGHT, y + h, 0.25, pal.border);
+        } else if minimal {
+            d.rect_rgb(LEFT, y, RIGHT - LEFT, h, Some(&pal.tint), None, 0.0);
+            d.line_color(LEFT, y, RIGHT, y, 0.25, pal.border);
+            d.line_color(LEFT, y + h, RIGHT, y + h, 0.25, pal.border);
+        } else {
+            d.line_color(LEFT, y + h, RIGHT, y + h, 0.7, &pal.accent);
+        }
         let one = y + h / 2.0 + f.cap() / 2.0;
-        d.text(PLAIN[0] + 2.0, one, f, Align::Left, "Descripción");
+        d.text_styled(PLAIN[0] + 2.5, one, f, Align::Left, "Descripción", face, false, txt_col.clone());
         for (e, l) in PLAIN[2..].iter().zip(["Cant.", "Precio", "Importe"]) {
-            d.text(*e - 2.0, one, f, Align::Right, l);
+            d.text_styled(*e - 2.0, one, f, Align::Right, l, face, false, txt_col.clone());
         }
         return y + h;
     }
     let h = 9.0;
-    d.rect(LEFT, y, RIGHT - LEFT, h, Some(SHADE), false);
+    if exec {
+        d.line_color(LEFT, y, RIGHT, y, 0.7, &pal.accent);
+        d.line_color(LEFT, y + h, RIGHT, y + h, 0.25, pal.border);
+    } else if minimal {
+        d.rect_rgb(LEFT, y, RIGHT - LEFT, h, Some(&pal.tint), None, 0.0);
+        d.line_color(LEFT, y, RIGHT, y, 0.25, pal.border);
+        d.line_color(LEFT, y + h, RIGHT, y + h, 0.25, pal.border);
+    } else {
+        d.line_color(LEFT, y + h, RIGHT, y + h, 0.7, &pal.accent);
+    }
     let one = y + h / 2.0 + f.cap() / 2.0;
     let (a, b) = (y + 3.7, y + 7.1);
-    d.text(COLS[0] + 2.0, one, f, Align::Left, "Descripción");
-    d.text(COLS[2] - 2.0, one, f, Align::Right, "Cant.");
-    d.text(COLS[3] - 2.0, a, f, Align::Right, "Precio");
-    d.text(COLS[3] - 2.0, b, f, Align::Right, "sin IVA");
-    d.text(COLS[4] - 2.0, a, f, Align::Right, "Precio");
-    d.text(COLS[4] - 2.0, b, f, Align::Right, "con IVA");
-    d.text(COLS[5] - 2.0, one, f, Align::Right, "IVA %");
-    d.text(COLS[6] - 2.0, one, f, Align::Right, "Importe");
+    d.text_styled(COLS[0] + 2.5, one, f, Align::Left, "Descripción", face, false, txt_col.clone());
+    d.text_styled(COLS[2] - 2.0, one, f, Align::Right, "Cant.", face, false, txt_col.clone());
+    d.text_styled(COLS[3] - 2.0, a, f, Align::Right, "Precio", face, false, txt_col.clone());
+    d.text_styled(COLS[3] - 2.0, b, f, Align::Right, "sin IVA", face, false, txt_col.clone());
+    d.text_styled(COLS[4] - 2.0, a, f, Align::Right, "Precio", face, false, txt_col.clone());
+    d.text_styled(COLS[4] - 2.0, b, f, Align::Right, "con IVA", face, false, txt_col.clone());
+    d.text_styled(COLS[5] - 2.0, one, f, Align::Right, "IVA %", face, false, txt_col.clone());
+    d.text_styled(COLS[6] - 2.0, one, f, Align::Right, "Importe", face, false, txt_col);
     y + h
 }
 
 struct Row {
     desc: Vec<String>,
-    // one for each column after the description
     cells: Vec<String>,
+    pad: f32,
 }
 
 impl Row {
-    // Prices are stored with VAT. A bill that shows its VAT also states each
-    // unit price without it (RD 1619/2012, art. 6.1 f), as the receipt's
-    // does; one that does not shows the price as it was typed.
-    fn of(l: &SaleLine, view: VatView) -> Row {
+    fn of(l: &SaleLine, view: VatView, pad: f32) -> Row {
         let c = cols(view);
-        let desc = wrap(&l.name, font(BODY, false), c[1] - c[0] - 4.0);
+        let desc = wrap(&l.name, font(BODY, false), c[1] - c[0] - 4.5);
         if view == VatView::None {
-            return Row { desc, cells: vec![l.qty.to_string(), fmt(l.unit_cents), fmt(l.total())] };
+            return Row { desc, cells: vec![l.qty.to_string(), fmt(l.unit_cents), fmt(l.total())], pad };
         }
         let net = div_round(l.unit_cents * 10_000, 10_000 + l.vat_bp);
-        Row { desc, cells: vec![l.qty.to_string(), fmt(net), fmt(l.unit_cents), fmt_rate(l.vat_bp), fmt(l.total())] }
+        Row { desc, cells: vec![l.qty.to_string(), fmt(net), fmt(l.unit_cents), fmt_rate(l.vat_bp), fmt(l.total())], pad }
     }
 
     fn height(&self) -> f32 {
-        2.0 * ROW_PAD + self.desc.len().max(1) as f32 * ROW_LEAD
+        2.0 * self.pad + self.desc.len().max(1) as f32 * ROW_LEAD
     }
 }
 
-fn draw_row(d: &mut Doc, y: f32, r: &Row, cols: &[f32]) -> f32 {
+fn draw_row(d: &mut Doc, y: f32, r: &Row, cols: &[f32], zebra: bool) -> f32 {
+    let pal = d.pal.clone();
+    let exec = d.template == "executive";
+    let minimal = d.template == "minimal";
+    if zebra && !exec && !minimal {
+        d.rect_rgb(LEFT, y, RIGHT - LEFT, r.height(), Some(&pal.tint), None, 0.0);
+    }
     let f = font(BODY, false);
-    let base = |i: usize| y + ROW_PAD + ROW_LEAD * (i as f32 + 0.5) + f.cap() / 2.0;
+    let base = |i: usize| y + r.pad + ROW_LEAD * (i as f32 + 0.5) + f.cap() / 2.0;
     for (i, l) in r.desc.iter().enumerate() {
-        d.text(cols[0] + 2.0, base(i), f, Align::Left, l);
+        d.text_color(cols[0] + 2.5, base(i), f, Align::Left, l, pal.ink);
     }
     for (i, c) in r.cells.iter().enumerate().take(cols.len().saturating_sub(2)) {
-        // a number too long for its column is set smaller, never over the next
         let room = cols[i + 2] - cols[i + 1] - 3.0;
         let w = f.width(c);
         let g = if w > room { font(BODY * room / w, false) } else { f };
-        d.text(cols[i + 2] - 2.0, base(0), g, Align::Right, c);
+        d.text_color(cols[i + 2] - 2.0, base(0), g, Align::Right, c, pal.ink);
     }
     let bottom = y + r.height();
-    d.line(LEFT, bottom, RIGHT, bottom, 0.1);
+    d.line_color(LEFT, bottom, RIGHT, bottom, 0.12, pal.grid);
     bottom
 }
 
-// Under the table on the right: VAT per rate, the total, how it was paid.
-// Without the VAT table the total says the VAT is in it, the rate of each
-// line being in the table above; a bill that says nothing about VAT has the
-// total and how it was paid, no more.
+// Under the table on the right: clean VAT summary, prominent TOTAL, payment method.
 fn totals(d: &mut Doc, y: f32, rec: &TicketRecord, vat: &[VatRow], view: VatView) -> f32 {
     let x0 = 100.0;
     let edges = [133.0, 149.0, 171.0, RIGHT - 2.0];
-    let (head, f, big) = (font(8.0, true), font(BODY, false), font(14.0, true));
+    let (head, f, big) = (font(7.8, true), font(BODY, false), font(16.0, true));
+    let tax_lbl = if rec.tax_label.trim().is_empty() { "IVA" } else { rec.tax_label.trim() };
+    let exec = d.template == "executive";
+    let minimal = d.template == "minimal";
+    let pal = d.pal.clone();
     let mut y = y;
     if view == VatView::Full {
-        d.rect(x0, y, RIGHT - x0, 6.5, Some(SHADE), false);
-        for (e, l) in edges.iter().zip(["Base imponible", "Tipo IVA", "Cuota IVA", "Total"]) {
-            d.text(*e, y + 3.25 + head.cap() / 2.0, head, Align::Right, l);
+        if minimal {
+            d.rect_rgb(x0, y, RIGHT - x0, 6.6, Some(&pal.tint), None, 0.0);
         }
-        y += 6.5;
+        let h_rate = format!("Tipo {tax_lbl}");
+        let h_quota = format!("Cuota {tax_lbl}");
+        for (e, l) in edges.iter().zip(["Base imponible", h_rate.as_str(), h_quota.as_str(), "Total"]) {
+            d.text_color(*e, y + 3.3 + head.cap() / 2.0, head, Align::Right, l, pal.muted);
+        }
+        y += 6.6;
+        d.line_color(x0, y, RIGHT, y, 0.2, pal.border);
         for v in vat {
             for (e, s) in edges.iter().zip([fmt(v.base_cents), fmt_rate(v.vat_bp), fmt(v.vat_cents), fmt(v.total_cents)]) {
-                d.text(*e, y + 2.5 + f.cap() / 2.0, f, Align::Right, &s);
+                d.text_color(*e, y + 2.6 + f.cap() / 2.0, f, Align::Right, &s, pal.ink);
             }
-            y += 5.0;
-            d.line(x0, y, RIGHT, y, 0.1);
+            y += 5.2;
+            d.line_color(x0, y, RIGHT, y, 0.12, pal.grid);
         }
-        y += 2.5;
+        y += 3.0;
     }
-    d.rect(x0, y, RIGHT - x0, 10.0, Some(SHADE), false);
-    let base = y + 5.0 + big.cap() / 2.0;
-    d.text(x0 + 3.0, base, big, Align::Left, "TOTAL");
-    d.text(RIGHT - 2.0, base, big, Align::Right, &format!("{} €", fmt(rec.total_cents)));
-    y += 10.0;
-    let pay = font(9.5, false);
-    if view == VatView::Note {
-        d.text(RIGHT - 2.0, y + 5.0, pay, Align::Right, "IVA incluido");
+    let face = d.body_face;
+    if exec {
+        // Editorial Suizo: razor-sharp horizontal rule + bold open typography (no plastic box)
+        d.line_color(x0, y, RIGHT, y, 0.75, &pal.accent);
+        let base = y + 6.4 + big.cap() / 2.0;
+        d.text_styled(x0, base, font(11.0, true), Align::Left, "TOTAL", face, false, Some(pal.ink.to_string()));
+        d.text_styled(RIGHT - 1.0, base, big, Align::Right, &format!("{} €", fmt(rec.total_cents)), face, false, Some(pal.accent.clone()));
+        y += 11.4;
+        d.line_color(x0, y, RIGHT, y, 0.22, pal.border);
+    } else if minimal {
+        // Atelier Clásico: crisp sharp-cornered solid accent TOTAL bar
+        d.rect_rgb(x0, y, RIGHT - x0, 10.6, Some(&pal.accent), None, 0.0);
+        let base = y + 5.3 + font(14.0, true).cap() / 2.0;
+        d.text_styled(x0 + 3.5, base, font(13.0, true), Align::Left, "TOTAL", face, true, None);
+        d.text_styled(RIGHT - 3.0, base, font(14.5, true), Align::Right, &format!("{} €", fmt(rec.total_cents)), face, true, None);
+        y += 10.6;
+    } else {
+        // Contemporáneo: architectural outlined TOTAL box with subtle stone fill
+        d.rect_rgb(x0, y, RIGHT - x0, 11.0, Some(&pal.tint), Some(&pal.accent), 0.0);
+        let base = y + 5.5 + font(14.5, true).cap() / 2.0;
+        d.text_styled(x0 + 3.5, base, font(11.5, true), Align::Left, "TOTAL", face, false, Some(pal.ink.to_string()));
+        d.text_styled(RIGHT - 3.0, base, font(15.5, true), Align::Right, &format!("{} €", fmt(rec.total_cents)), face, false, Some(pal.accent.clone()));
+        y += 11.0;
+    }
+    let pay = font(9.0, false);
+    let tax_note = rec.tax_note.trim();
+    if !tax_note.is_empty() {
+        d.text_color(RIGHT - 1.0, y + 5.0, pay, Align::Right, tax_note, pal.slate);
+        y += 5.0;
+    } else if view == VatView::Note {
+        d.text_color(RIGHT - 1.0, y + 5.0, pay, Align::Right, &format!("{tax_lbl} incluido"), pal.slate);
         y += 5.0;
     }
     let label = if rec.kind == "refund" { "Forma de devolución" } else { "Forma de pago" };
-    d.text(RIGHT - 2.0, y + 5.0, pay, Align::Right, &format!("{label}: {}", method_label(&rec.payment.method)));
-    y + 6.5
+    d.text_color(RIGHT - 1.0, y + 5.0, pay, Align::Right, &format!("{label}: {}", method_label(&rec.payment.method)), pal.slate);
+    y += 6.5;
+    if rec.payment.method == "mixed" {
+        if let Some(sp) = rec.payment.splits {
+            let small = font(8.3, false);
+            for (lbl, c) in [
+                ("Efectivo", sp.cash_cents),
+                ("Tarjeta", sp.card_cents),
+                ("Bizum", sp.bizum_cents),
+                ("Transferencia", sp.transfer_cents),
+            ] {
+                if c != 0 {
+                    d.text_color(RIGHT - 1.0, y + 3.5, small, Align::Right, &format!("{lbl}: {} €", fmt(c)), pal.muted);
+                    y += 4.2;
+                }
+            }
+        }
+    }
+    y
 }
 
-// What the shop wrote on this bill (a warranty, the state of a used phone, a
-// name), beside the totals on the left. Returns its bottom.
-fn note(d: &mut Doc, y: f32, text: &str) -> f32 {
+// Quiet, borderless Observaciones & optional IBAN payment info beside totals.
+fn note_and_iban(d: &mut Doc, y: f32, text: &str, iban: &str) -> f32 {
     let text = text.trim();
-    if text.is_empty() {
-        return y;
+    let iban = iban.trim();
+    let pal = d.pal.clone();
+    let (head, f) = (font(7.6, true), font(8.6, false));
+    let mut cur = y;
+    if !text.is_empty() {
+        let lines = wrap(text, f, 76.0);
+        let h = head.lead() + 0.8 + lines.len() as f32 * f.lead();
+        d.line_color(LEFT, cur + 0.5, LEFT, cur + h - 0.5, 0.35, pal.border);
+        d.text_color(LEFT + 3.5, cur + head.ascent(), head, Align::Left, "Observaciones", pal.muted);
+        cur += head.lead() + 0.8;
+        for l in &lines {
+            d.text_color(LEFT + 3.5, cur + f.ascent(), f, Align::Left, l, pal.slate);
+            cur += f.lead();
+        }
+        cur += 4.5;
     }
-    let (head, f) = (font(8.0, true), font(9.0, false));
-    d.text(LEFT, y + head.ascent(), head, Align::Left, "Observaciones");
-    d.para(LEFT, y + head.lead() + 0.5, 78.0, f, Align::Left, text)
+    if !iban.is_empty() {
+        let lines = wrap(iban, f, 75.0);
+        let h = head.lead() + 0.8 + lines.len() as f32 * f.lead();
+        d.line_color(LEFT, cur + 0.5, LEFT, cur + h - 0.5, 0.65, &pal.accent);
+        d.text_color(LEFT + 3.5, cur + head.ascent(), head, Align::Left, "Datos de pago / IBAN", &pal.accent);
+        let mut iy = cur + head.lead() + 0.8;
+        for l in &lines {
+            d.text_color(LEFT + 3.5, iy + f.ascent(), f, Align::Left, l, pal.ink);
+            iy += f.lead();
+        }
+        cur += h;
+    }
+    cur
 }
 
 // The shop's terms at the foot of the last page, or after the totals when
@@ -750,7 +1156,7 @@ pub fn sample(s: &Settings) -> TicketRecord {
         user_name: String::new(),
         total_cents: t.total_cents,
         item_count: t.item_count,
-        payment: Payment { method: "card".into(), tendered_cents: t.total_cents, change_cents: 0, machine: None },
+        payment: Payment { method: "card".into(), tendered_cents: t.total_cents, change_cents: 0, machine: None, splits: None },
         voided_at: None,
         voided_by: None,
         void_reason: None,
@@ -770,6 +1176,9 @@ pub fn sample(s: &Settings) -> TicketRecord {
         replaces: None,
         replaced_by: None,
         note: None,
+        doc_title: String::new(),
+        tax_label: String::new(),
+        tax_note: String::new(),
     }
 }
 
@@ -793,47 +1202,102 @@ pub fn invoice(rec: &TicketRecord, logo: Option<&Logo>, opts: &InvoiceOpts) -> V
         banner.push("ANULADA");
     }
     let copy = if opts.copy { " · COPIA" } else { "" };
+    let (name_face, body_face) = match opts.font.as_str() {
+        "serif" => (FontFace::Serif, FontFace::Serif),
+        "mono" => (FontFace::Mono, FontFace::Mono),
+        "editorial" => (FontFace::Serif, FontFace::Sans),
+        _ => (FontFace::Sans, FontFace::Sans),
+    };
+    let template = match opts.template.as_str() {
+        "minimal" => "minimal",
+        "classic" => "classic",
+        _ => "executive",
+    };
+    let pal = Palette::from_hex(&opts.accent);
     let mut d = Doc {
         sheets: Vec::new(),
         banner: banner.join(" · "),
         shop: names(&rec.shop).0.to_string(),
         title: format!("{title} {}{copy}", rec.number),
+        name_face,
+        body_face,
+        template: template.to_string(),
+        pal: pal.clone(),
     };
     let y = d.sheet();
     let y = head(&mut d, y, rec, logo, opts.copy);
     let y = customer(&mut d, y, rec);
-    let mut y = table_head(&mut d, y, view);
+    let mut table_top = table_head(&mut d, y, view);
+    let mut y = table_top;
 
     // a reprint shows the VAT stored when the ticket was issued
     let vat = if rec.vat.is_empty() { compute(&rec.lines).vat } else { rec.vat.clone() };
     let words = rec.note.as_deref().unwrap_or_default();
-    // the totals and the note stand side by side: the taller one counts
-    let tail = totals(&mut Doc::scratch(), 0.0, rec, &vat, view).max(note(&mut Doc::scratch(), 0.0, words));
-    let mut rows: Vec<Row> = rec.lines.iter().map(|l| Row::of(l, view)).collect();
+    let iban = opts.iban.trim();
+    // the totals and the note/IBAN stand side by side: the taller one counts
+    let tail = totals(&mut Doc::scratch(), 0.0, rec, &vat, view).max(note_and_iban(&mut Doc::scratch(), 0.0, words, iban));
+    let terms_h = {
+        let f = font(8.0, false);
+        let n = wrap(opts.terms.trim(), f, RIGHT - LEFT).len();
+        if n == 0 { 0.0 } else { n as f32 * f.lead() + 5.0 }
+    };
+    let row_pad = if rec.lines.len() <= 20 { 1.7 } else { ROW_PAD };
+    let mut rows: Vec<Row> = rec.lines.iter().map(|l| Row::of(l, view, row_pad)).collect();
     if rows.is_empty() {
-        rows.push(Row { desc: vec!["(sin artículos)".into()], cells: Vec::new() });
+        rows.push(Row { desc: vec!["(sin artículos)".into()], cells: Vec::new(), pad: row_pad });
     }
     let mut fresh = true;
     for (i, r) in rows.iter().enumerate() {
         let need = r.height() + if i + 1 == rows.len() { GAP + tail } else { 0.0 };
         if !fresh && y + need > BOTTOM {
             y = d.sheet();
-            y = table_head(&mut d, y, view);
+            table_top = table_head(&mut d, y, view);
+            y = table_top;
         }
-        y = draw_row(&mut d, y, r, cols);
+        y = draw_row(&mut d, y, r, cols, i % 2 == 1);
         fresh = false;
     }
     if y + GAP + tail > BOTTOM {
         y = d.sheet();
+    } else if y > table_top {
+        // Extend the clean architectural table rhythm down to the summary dock
+        // so short bills look balanced and composed instead of empty at the bottom.
+        let anchor_y = (BOTTOM - terms_h - tail - GAP - 5.0).max(y);
+        if template == "minimal" {
+            d.rect_rgb(LEFT, table_top, RIGHT - LEFT, anchor_y - table_top, None, Some(pal.border), 0.0);
+        } else if template == "executive" {
+            if anchor_y > y + 4.0 {
+                for &cx in &cols[1..cols.len() - 1] {
+                    d.line_color(cx, table_top, cx, anchor_y, 0.08, pal.grid);
+                }
+            }
+            d.line_color(LEFT, anchor_y, RIGHT, anchor_y, 0.35, &pal.accent);
+        } else if anchor_y > y + 4.0 {
+            d.line_color(LEFT, anchor_y, RIGHT, anchor_y, 0.25, pal.border);
+        }
+        y = anchor_y;
     }
-    let under = note(&mut d, y + GAP, words);
+    let under = note_and_iban(&mut d, y + GAP, words, iban);
     let y = totals(&mut d, y + GAP, rec, &vat, view).max(under);
     terms(&mut d, y, &opts.terms);
 
     let n = d.sheets.len();
-    for (i, s) in d.sheets.iter_mut().enumerate() {
-        let text = format!("Página {} de {n}", i + 1);
-        s.items.push(Mark::Text { x: PAGE_W / 2.0, y: FOOT, pt: 8.0, bold: false, align: Align::Center, text });
+    // Only show "Página X de N" on multi-page invoices; single-page bills stay clutter-free.
+    if n > 1 {
+        for (i, s) in d.sheets.iter_mut().enumerate() {
+            let text = format!("Página {} de {n}", i + 1);
+            s.items.push(Mark::Text {
+                x: PAGE_W / 2.0,
+                y: FOOT,
+                pt: 8.0,
+                bold: false,
+                align: Align::Center,
+                text,
+                face: body_face,
+                invert: false,
+                color: Some(pal.muted.to_string()),
+            });
+        }
     }
     d.sheets
 }
@@ -870,6 +1334,30 @@ fn image_ok(bits: &[u8], px_w: u32, px_h: u32) -> bool {
     px_w > 0 && px_h > 0 && bits.len() == (px_w as usize).div_ceil(8) * px_h as usize
 }
 
+fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> String {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    if r <= 0.01 {
+        return format!("{} {} {} {} re", pdf_x(x), pdf_y(y + h), num(w / PT), num(h / PT));
+    }
+    let k = r * 0.552_284_8;
+    let x0 = x;
+    let x1 = x + w;
+    let yt = y;
+    let yb = y + h;
+    format!(
+        "{} {} m {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c {} {} l {} {} {} {} {} {} c h",
+        pdf_x(x0 + r), pdf_y(yt),
+        pdf_x(x1 - r), pdf_y(yt),
+        pdf_x(x1 - r + k), pdf_y(yt), pdf_x(x1), pdf_y(yt + r - k), pdf_x(x1), pdf_y(yt + r),
+        pdf_x(x1), pdf_y(yb - r),
+        pdf_x(x1), pdf_y(yb - r + k), pdf_x(x1 - r + k), pdf_y(yb), pdf_x(x1 - r), pdf_y(yb),
+        pdf_x(x0 + r), pdf_y(yb),
+        pdf_x(x0 + r - k), pdf_y(yb), pdf_x(x0), pdf_y(yb - r + k), pdf_x(x0), pdf_y(yb - r),
+        pdf_x(x0), pdf_y(yt + r),
+        pdf_x(x0), pdf_y(yt + r - k), pdf_x(x0 + r - k), pdf_y(yt), pdf_x(x0 + r), pdf_y(yt),
+    )
+}
+
 // a page's content stream, and its images as XObjects named /Im1, /Im2...
 fn page(s: &Sheet) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut out = Vec::new();
@@ -883,42 +1371,85 @@ fn page(s: &Sheet) -> (Vec<u8>, Vec<Vec<u8>>) {
         }
     };
     for m in &s.items {
-        if let Mark::Rect { x, y, w, h, fill: Some(g), stroke: false } = m {
-            if open != Some(*g) {
-                close(&mut out, &mut open);
-                out.extend(format!("q {:.3} g\n", g.clamp(0.0, 1.0)).bytes());
-                open = Some(*g);
+        if let Mark::Rect { x, y, w, h, fill: Some(g), stroke: false, fill_rgb: None, stroke_rgb: None, radius } = m {
+            if *radius <= 0.01 {
+                if open != Some(*g) {
+                    close(&mut out, &mut open);
+                    out.extend(format!("q {:.3} g\n", g.clamp(0.0, 1.0)).bytes());
+                    open = Some(*g);
+                }
+                out.extend(format!("{} {} {} {} re\n", pdf_x(*x), pdf_y(y + h), num(w / PT), num(h / PT)).bytes());
+                continue;
             }
-            out.extend(format!("{} {} {} {} re\n", pdf_x(*x), pdf_y(y + h), num(w / PT), num(h / PT)).bytes());
-            continue;
         }
         close(&mut out, &mut open);
         match m {
-            Mark::Text { x, y, pt, bold, align, text } => {
+            Mark::Text { x, y, pt, bold, align, text, face, invert, color } => {
                 let w = text_width_mm(text, *pt, *bold);
                 let left = match align {
                     Align::Left => *x,
                     Align::Right => x - w,
                     Align::Center => x - w / 2.0,
                 };
-                let f = if *bold { "F2" } else { "F1" };
+                let f = match (face, *bold) {
+                    (FontFace::Serif, false) => "F3",
+                    (FontFace::Serif, true) => "F4",
+                    (FontFace::Mono, false) => "F5",
+                    (FontFace::Mono, true) => "F6",
+                    (FontFace::Sans, false) => "F1",
+                    (FontFace::Sans, true) => "F2",
+                };
+                let rgb = color.as_deref().and_then(parse_hex_f32);
+                let colored = *invert || rgb.is_some();
+                if *invert {
+                    out.extend_from_slice(b"q 1 g ");
+                } else if let Some((r, g, b)) = rgb {
+                    out.extend(format!("q {r:.3} {g:.3} {b:.3} rg ").bytes());
+                }
                 out.extend(format!("BT /{f} {} Tf {} {} Td ", num(*pt), pdf_x(left), pdf_y(*y)).bytes());
                 out.extend(literal(text));
-                out.extend_from_slice(b" Tj ET\n");
+                out.extend_from_slice(b" Tj ET");
+                if colored {
+                    out.extend_from_slice(b" Q");
+                }
+                out.push(b'\n');
             }
-            Mark::Line { x1, y1, x2, y2, width } => {
-                let line = format!("{} w {} {} m {} {} l S\n", num(width / PT), pdf_x(*x1), pdf_y(*y1), pdf_x(*x2), pdf_y(*y2));
-                out.extend(line.bytes());
+            Mark::Line { x1, y1, x2, y2, width, color } => {
+                if let Some((r, g, b)) = color.as_deref().and_then(parse_hex_f32) {
+                    let line = format!("q {r:.3} {g:.3} {b:.3} RG {} w {} {} m {} {} l S Q\n", num(width / PT), pdf_x(*x1), pdf_y(*y1), pdf_x(*x2), pdf_y(*y2));
+                    out.extend(line.bytes());
+                } else {
+                    let line = format!("{} w {} {} m {} {} l S\n", num(width / PT), pdf_x(*x1), pdf_y(*y1), pdf_x(*x2), pdf_y(*y2));
+                    out.extend(line.bytes());
+                }
             }
-            Mark::Rect { x, y, w, h, fill, stroke } => {
-                let rect = format!("{} {} {} {} re", pdf_x(*x), pdf_y(y + h), num(w / PT), num(h / PT));
-                let op = match (fill, stroke) {
-                    (Some(g), true) => format!("q {:.3} g {} w {rect} B Q\n", g.clamp(0.0, 1.0), num(STROKE / PT)),
-                    (Some(g), false) => format!("q {:.3} g {rect} f Q\n", g.clamp(0.0, 1.0)),
-                    (None, true) => format!("{} w {rect} S\n", num(STROKE / PT)),
-                    (None, false) => String::new(),
-                };
-                out.extend(op.bytes());
+            Mark::Rect { x, y, w, h, fill, stroke, fill_rgb, stroke_rgb, radius } => {
+                let path = rounded_rect_path(*x, *y, *w, *h, *radius);
+                let f_rgb = fill_rgb.as_deref().and_then(parse_hex_f32);
+                let s_rgb = stroke_rgb.as_deref().and_then(parse_hex_f32);
+                let has_fill = f_rgb.is_some() || fill.is_some();
+                let has_stroke = *stroke || s_rgb.is_some();
+                if has_fill || has_stroke {
+                    out.extend_from_slice(b"q ");
+                    if let Some((r, g, b)) = f_rgb {
+                        out.extend(format!("{r:.3} {g:.3} {b:.3} rg ").bytes());
+                    } else if let Some(g) = fill {
+                        out.extend(format!("{:.3} g ", g.clamp(0.0, 1.0)).bytes());
+                    }
+                    if let Some((r, g, b)) = s_rgb {
+                        out.extend(format!("{r:.3} {g:.3} {b:.3} RG ").bytes());
+                    }
+                    if has_stroke {
+                        out.extend(format!("{} w ", num(STROKE / PT)).bytes());
+                    }
+                    let op = match (has_fill, has_stroke) {
+                        (true, true) => "B",
+                        (true, false) => "f",
+                        (false, true) => "S",
+                        _ => "n",
+                    };
+                    out.extend(format!("{path} {op} Q\n").bytes());
+                }
             }
             Mark::Image { x, y, w, h, bits, px_w, px_h } => {
                 if !image_ok(bits, *px_w, *px_h) {
@@ -947,14 +1478,42 @@ fn page(s: &Sheet) -> (Vec<u8>, Vec<Vec<u8>>) {
 pub fn to_pdf(sheets: &[Sheet], title: &str) -> Vec<u8> {
     let blank = [Sheet::default()];
     let sheets = if sheets.is_empty() { &blank[..] } else { sheets };
-    // 1 catalog, 2 page tree, 3 and 4 the fonts; then each page, its content
-    // and its images; the document info last
+    let mut has_serif = false;
+    let mut has_mono = false;
+    for s in sheets {
+        for m in &s.items {
+            if let Mark::Text { face, .. } = m {
+                match face {
+                    FontFace::Serif => has_serif = true,
+                    FontFace::Mono => has_mono = true,
+                    FontFace::Sans => {}
+                }
+            }
+        }
+    }
+    let mut font_res = String::from("/F1 3 0 R /F2 4 0 R");
+    // 1 catalog, 2 page tree, 3 and 4 the core Helvetica fonts; optional extra
+    // fonts are appended only when used so standard Sans PDFs stay minimal
     let mut objects: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         Vec::new(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".to_vec(),
     ];
+    if has_serif {
+        let r_id = objects.len() + 1;
+        objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>".to_vec());
+        let b_id = objects.len() + 1;
+        objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold /Encoding /WinAnsiEncoding >>".to_vec());
+        font_res.push_str(&format!(" /F3 {r_id} 0 R /F4 {b_id} 0 R"));
+    }
+    if has_mono {
+        let r_id = objects.len() + 1;
+        objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec());
+        let b_id = objects.len() + 1;
+        objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>".to_vec());
+        font_res.push_str(&format!(" /F5 {r_id} 0 R /F6 {b_id} 0 R"));
+    }
     let mut kids = Vec::new();
     for s in sheets {
         let (body, images) = page(s);
@@ -965,7 +1524,7 @@ pub fn to_pdf(sheets: &[Sheet], title: &str) -> Vec<u8> {
         let xobject = if xobjects.is_empty() { String::new() } else { format!(" /XObject << {} >>", xobjects.join(" ")) };
         objects.push(
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>{xobject} >> /Contents {content_id} 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << {font_res} >>{xobject} >> /Contents {content_id} 0 R >>",
                 num(PAGE_W / PT),
                 num(PAGE_H / PT)
             )
@@ -1040,17 +1599,17 @@ mod win {
     use windows_sys::Win32::Foundation::{HANDLE, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         CreateDCW, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject, ExtCreatePen, ExtTextOutW, FillRect, GetDeviceCaps,
-        GetStockObject, LineTo, MoveToEx, SelectObject, SetBkMode, SetTextAlign, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER,
+        GetStockObject, LineTo, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextAlign, SetTextColor, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER,
         BI_RGB, BLACK_BRUSH, BS_SOLID, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_QUALITY, DEVMODEW, DIB_RGB_COLORS,
         DMORIENT_PORTRAIT, DMPAPER_A4, DM_FORMNAME, DM_IN_BUFFER, DM_ORIENTATION, DM_OUT_BUFFER, DM_PAPERLENGTH, DM_PAPERSIZE,
-        DM_PAPERWIDTH, FF_SWISS, FW_BOLD, FW_NORMAL, HBRUSH, HDC, HFONT, LOGBRUSH, LOGPIXELSX, LOGPIXELSY, OUT_TT_PRECIS,
+        DM_PAPERWIDTH, FF_MODERN, FF_ROMAN, FF_SWISS, FIXED_PITCH, FW_BOLD, FW_NORMAL, HBRUSH, HDC, HFONT, LOGBRUSH, LOGPIXELSX, LOGPIXELSY, NULL_BRUSH, NULL_PEN, OUT_TT_PRECIS,
         PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, PS_ENDCAP_FLAT, PS_GEOMETRIC, PS_SOLID, RGBQUAD,
         SRCCOPY, SYSTEM_FONT, TA_BASELINE, TA_LEFT, TA_NOUPDATECP, TRANSPARENT, VARIABLE_PITCH,
     };
     use windows_sys::Win32::Graphics::Printing::{ClosePrinter, DocumentPropertiesW, GetPrinterW, OpenPrinterW, PRINTER_INFO_2W};
     use windows_sys::Win32::Storage::Xps::{AbortDoc, EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
 
-    use super::{advance, clean, Align, Mark, Sheet, PAGE_H, PAGE_W, PT, STROKE};
+    use super::{advance, clean, parse_hex_u8, Align, FontFace, Mark, Sheet, PAGE_H, PAGE_W, PT, STROKE};
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -1218,11 +1777,16 @@ mod win {
         }
     }
 
+    fn colorref(hex: &str) -> u32 {
+        let (r, g, b) = parse_hex_u8(hex).unwrap_or((0, 0, 0));
+        (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+    }
+
     struct Canvas {
         hdc: HDC,
         dev: Device,
-        fonts: Vec<((i32, bool), HFONT)>,
-        brushes: Vec<(u8, HBRUSH)>,
+        fonts: Vec<((i32, bool, FontFace), HFONT)>,
+        brushes: Vec<(u32, HBRUSH)>,
     }
 
     impl Canvas {
@@ -1231,19 +1795,50 @@ mod win {
             SetTextAlign(self.hdc, TA_BASELINE | TA_LEFT | TA_NOUPDATECP);
             for m in &s.items {
                 match m {
-                    Mark::Text { x, y, pt, bold, align, text } => self.text(*x, *y, *pt, *bold, *align, text),
-                    Mark::Line { x1, y1, x2, y2, width } => self.line(*x1, *y1, *x2, *y2, *width),
-                    Mark::Rect { x, y, w, h, fill, stroke } => {
-                        if let Some(g) = fill {
-                            let r = RECT { left: self.dev.x(*x), top: self.dev.y(*y), right: self.dev.x(x + w), bottom: self.dev.y(y + h) };
-                            FillRect(self.hdc, &r, self.brush(*g));
-                        }
-                        if *stroke {
-                            let half = STROKE / 2.0;
-                            self.line(x - half, *y, x + w + half, *y, STROKE);
-                            self.line(x - half, y + h, x + w + half, y + h, STROKE);
-                            self.line(*x, *y, *x, y + h, STROKE);
-                            self.line(x + w, *y, x + w, y + h, STROKE);
+                    Mark::Text { x, y, pt, bold, align, text, face, invert, color } => self.text(*x, *y, *pt, *bold, *align, text, *face, *invert, color.as_deref()),
+                    Mark::Line { x1, y1, x2, y2, width, color } => self.line(*x1, *y1, *x2, *y2, *width, color.as_deref()),
+                    Mark::Rect { x, y, w, h, fill, stroke, fill_rgb, stroke_rgb, radius } => {
+                        let fill_c = fill_rgb.as_deref().map(colorref).or_else(|| {
+                            fill.map(|g| {
+                                let v = (g.clamp(0.0, 1.0) * 255.0).round() as u32;
+                                v * 0x01_01_01
+                            })
+                        });
+                        let stroke_c = if *stroke || stroke_rgb.is_some() {
+                            Some(stroke_rgb.as_deref().map(colorref).unwrap_or(0))
+                        } else {
+                            None
+                        };
+                        if *radius > 0.05 {
+                            let b_h = fill_c.map(|c| self.brush_rgb(c)).unwrap_or_else(|| GetStockObject(NULL_BRUSH));
+                            let old_b = SelectObject(self.hdc, b_h);
+                            let custom_pen = stroke_c.map(|c| {
+                                let lb = LOGBRUSH { lbStyle: BS_SOLID, lbColor: c, lbHatch: 0 };
+                                let pw = (STROKE * self.dev.kx).round().max(1.0) as u32;
+                                ExtCreatePen((PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT) as u32, pw, &lb, 0, null())
+                            });
+                            let old_p = SelectObject(self.hdc, custom_pen.unwrap_or_else(|| GetStockObject(NULL_PEN)));
+                            let rx = (radius * 2.0 * self.dev.kx).round().max(1.0) as i32;
+                            let ry = (radius * 2.0 * self.dev.ky).round().max(1.0) as i32;
+                            RoundRect(self.hdc, self.dev.x(*x), self.dev.y(*y), self.dev.x(x + w), self.dev.y(y + h), rx, ry);
+                            SelectObject(self.hdc, old_p);
+                            SelectObject(self.hdc, old_b);
+                            if let Some(p) = custom_pen {
+                                DeleteObject(p);
+                            }
+                        } else {
+                            if let Some(c) = fill_c {
+                                let r = RECT { left: self.dev.x(*x), top: self.dev.y(*y), right: self.dev.x(x + w), bottom: self.dev.y(y + h) };
+                                FillRect(self.hdc, &r, self.brush_rgb(c));
+                            }
+                            if stroke_c.is_some() {
+                                let sc = stroke_rgb.as_deref();
+                                let half = STROKE / 2.0;
+                                self.line(x - half, *y, x + w + half, *y, STROKE, sc);
+                                self.line(x - half, y + h, x + w + half, y + h, STROKE, sc);
+                                self.line(*x, *y, *x, y + h, STROKE, sc);
+                                self.line(x + w, *y, x + w, y + h, STROKE, sc);
+                            }
                         }
                     }
                     Mark::Image { .. } => self.image(m),
@@ -1251,12 +1846,17 @@ mod win {
             }
         }
 
-        unsafe fn font(&mut self, pt: f32, bold: bool) -> HFONT {
+        unsafe fn font(&mut self, pt: f32, bold: bool, face: FontFace) -> HFONT {
             let h = (pt * PT * self.dev.ky).round().max(1.0) as i32;
-            if let Some((_, f)) = self.fonts.iter().find(|(k, _)| *k == (h, bold)) {
+            if let Some((_, f)) = self.fonts.iter().find(|(k, _)| *k == (h, bold, face)) {
                 return *f;
             }
-            let face = wide("Arial");
+            let (name, family) = match face {
+                FontFace::Serif => ("Times New Roman", VARIABLE_PITCH | FF_ROMAN),
+                FontFace::Mono => ("Courier New", FIXED_PITCH | FF_MODERN),
+                FontFace::Sans => ("Arial", VARIABLE_PITCH | FF_SWISS),
+            };
+            let wide_name = wide(name);
             let weight = if bold { FW_BOLD } else { FW_NORMAL };
             // a negative height is the em, as a PDF's font size is
             let f = CreateFontW(
@@ -1272,27 +1872,27 @@ mod win {
                 OUT_TT_PRECIS as u32,
                 CLIP_DEFAULT_PRECIS as u32,
                 DEFAULT_QUALITY as u32,
-                (VARIABLE_PITCH | FF_SWISS) as u32,
-                face.as_ptr(),
+                family as u32,
+                wide_name.as_ptr(),
             );
-            self.fonts.push(((h, bold), f));
+            self.fonts.push(((h, bold, face), f));
             f
         }
 
-        unsafe fn brush(&mut self, gray: f32) -> HBRUSH {
-            let v = (gray.clamp(0.0, 1.0) * 255.0).round() as u8;
-            if let Some((_, b)) = self.brushes.iter().find(|(k, _)| *k == v) {
+        unsafe fn brush_rgb(&mut self, color: u32) -> HBRUSH {
+            if let Some((_, b)) = self.brushes.iter().find(|(k, _)| *k == color) {
                 return *b;
             }
-            let b = CreateSolidBrush(v as u32 * 0x01_01_01);
-            self.brushes.push((v, b));
+            let b = CreateSolidBrush(color);
+            self.brushes.push((color, b));
             b
         }
 
         // each letter advanced by Helvetica's width, rounded as it goes so
         // the line is exactly as long as the PDF's: right alignment and
         // wrapping hold on paper too
-        unsafe fn text(&mut self, x: f32, y: f32, pt: f32, bold: bool, align: Align, text: &str) {
+        #[allow(clippy::too_many_arguments)]
+        unsafe fn text(&mut self, x: f32, y: f32, pt: f32, bold: bool, align: Align, text: &str, face: FontFace, invert: bool, color: Option<&str>) {
             let s = clean(text);
             let units: Vec<u16> = s.encode_utf16().collect();
             if units.is_empty() || units.len() != s.chars().count() {
@@ -1314,27 +1914,33 @@ mod win {
                     Align::Right => prev,
                     Align::Center => prev / 2,
                 };
-            SelectObject(self.hdc, self.font(pt, bold));
+            SelectObject(self.hdc, self.font(pt, bold, face));
+            let col = if invert { 0x00FF_FFFF } else { color.map(colorref).unwrap_or(0) };
+            SetTextColor(self.hdc, col);
             ExtTextOutW(self.hdc, x0, self.dev.y(y), 0, null(), units.as_ptr(), units.len() as u32, dx.as_ptr());
         }
 
         // Rules across or down the page are filled rectangles, square ended
         // and at least a dot thick; anything else is a pen.
-        unsafe fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32) {
+        unsafe fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Option<&str>) {
             let half = width / 2.0;
-            let black = GetStockObject(BLACK_BRUSH);
+            let brush = match color {
+                Some(hex) => self.brush_rgb(colorref(hex)),
+                None => GetStockObject(BLACK_BRUSH),
+            };
             if (y1 - y2).abs() < 0.001 {
                 let top = self.dev.y(y1 - half);
                 let r = RECT { left: self.dev.x(x1.min(x2)), top, right: self.dev.x(x1.max(x2)), bottom: self.dev.y(y1 + half).max(top + 1) };
-                FillRect(self.hdc, &r, black);
+                FillRect(self.hdc, &r, brush);
             } else if (x1 - x2).abs() < 0.001 {
                 let left = self.dev.x(x1 - half);
                 let r = RECT { left, top: self.dev.y(y1.min(y2)), right: self.dev.x(x1 + half).max(left + 1), bottom: self.dev.y(y1.max(y2)) };
-                FillRect(self.hdc, &r, black);
+                FillRect(self.hdc, &r, brush);
             } else {
-                let brush = LOGBRUSH { lbStyle: BS_SOLID, lbColor: 0, lbHatch: 0 };
+                let col = color.map(colorref).unwrap_or(0);
+                let lb = LOGBRUSH { lbStyle: BS_SOLID, lbColor: col, lbHatch: 0 };
                 let w = (width * self.dev.kx).round().max(1.0) as u32;
-                let pen = ExtCreatePen((PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT) as u32, w, &brush, 0, null());
+                let pen = ExtCreatePen((PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT) as u32, w, &lb, 0, null());
                 let old = SelectObject(self.hdc, pen);
                 MoveToEx(self.hdc, self.dev.x(x1), self.dev.y(y1), null_mut());
                 LineTo(self.hdc, self.dev.x(x2), self.dev.y(y2));
@@ -1447,7 +2053,7 @@ mod tests {
             user_name: "Ana".into(),
             total_cents: t.total_cents,
             item_count: t.item_count,
-            payment: Payment { method: "card".into(), tendered_cents: t.total_cents, change_cents: 0, machine: None },
+            payment: Payment { method: "card".into(), tendered_cents: t.total_cents, change_cents: 0, machine: None, splits: None },
             voided_at: None,
             voided_by: None,
             void_reason: None,
@@ -1467,6 +2073,9 @@ mod tests {
             replaces: None,
             replaced_by: None,
             note: None,
+            doc_title: String::new(),
+            tax_label: String::new(),
+            tax_note: String::new(),
         }
     }
 
@@ -1571,8 +2180,11 @@ mod tests {
         assert!(has(&pdf, b"Descripci\xf3n"));
         assert!(has(&pdf, b"(N\xfamero)"));
         let all = texts(&sheets);
-        for s in ["FACTURA", "Página 1 de 1", "Forma de pago: Tarjeta", "QR tributario:", "Base imponible"] {
-            assert_eq!(all.iter().any(|t| t == s), s != "QR tributario:", "{s}");
+        for s in ["FACTURA", "Forma de pago: Tarjeta", "Base imponible"] {
+            assert!(all.iter().any(|t| t == s), "missing {s}");
+        }
+        for s in ["Página 1 de 1", "Hora", "QR tributario:"] {
+            assert!(!all.iter().any(|t| t == s), "should not have {s}");
         }
         // the unit price without VAT a full invoice must state: 799,00 / 1,21
         assert!(all.iter().any(|t| t == "660,33"), "{all:?}");
@@ -1581,7 +2193,7 @@ mod tests {
     #[test]
     fn a_long_invoice_goes_on_with_the_heading_again_and_the_totals_last() {
         let rec = many(70);
-        let sheets = invoice(&rec, None, &InvoiceOpts { terms: "Garantía de 3 años.\nDevoluciones en 15 días.".into(), copy: false, vat_table: false });
+        let sheets = invoice(&rec, None, &InvoiceOpts { terms: "Garantía de 3 años.\nDevoluciones en 15 días.".into(), copy: false, vat_table: false, ..InvoiceOpts::default() });
         let pdf = to_pdf(&sheets, &rec.number);
         assert!(has(&pdf, b"/Count 2"), "{} pages", sheets.len());
         for (i, s) in sheets.iter().enumerate() {
@@ -1615,7 +2227,7 @@ mod tests {
                 });
                 let mut by_y: Vec<(f32, Vec<(f32, String)>)> = Vec::new();
                 for m in &s.items {
-                    let Mark::Text { x, y, pt, bold: false, align: Align::Right, text } = m else { continue };
+                    let Mark::Text { x, y, pt, bold: false, align: Align::Right, text, .. } = m else { continue };
                     if *pt > BODY || !text.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '-') {
                         continue;
                     }
@@ -1665,7 +2277,7 @@ mod tests {
         let mut rec = many(70);
         rec.training = true;
         rec.customer = None;
-        let sheets = invoice(&rec, None, &InvoiceOpts { terms: String::new(), copy: true, vat_table: false });
+        let sheets = invoice(&rec, None, &InvoiceOpts { terms: String::new(), copy: true, vat_table: false, ..InvoiceOpts::default() });
         assert!(sheets.len() > 1);
         for s in &sheets {
             assert!(texts(std::slice::from_ref(s)).iter().any(|t| t == "PRUEBA · SIN VALIDEZ"));
@@ -1689,7 +2301,7 @@ mod tests {
         let black: Vec<(f32, f32, f32, f32)> = items
             .iter()
             .filter_map(|m| match m {
-                Mark::Rect { x, y, w, h, fill: Some(g), stroke: false } if *g == 0.0 => Some((*x, *y, *w, *h)),
+                Mark::Rect { x, y, w, h, fill: Some(g), stroke: false, fill_rgb: None, .. } if *g == 0.0 => Some((*x, *y, *w, *h)),
                 _ => None,
             })
             .collect();
@@ -1716,11 +2328,11 @@ mod tests {
         let terms = "Garantía: ".repeat(60);
         for rec in [phone_sale(), many(70), long] {
             for copy in [false, true] {
-                let sheets = invoice(&rec, Some(&logo()), &InvoiceOpts { terms: terms.clone(), copy, vat_table: false });
+                let sheets = invoice(&rec, Some(&logo()), &InvoiceOpts { terms: terms.clone(), copy, vat_table: false, ..InvoiceOpts::default() });
                 for s in &sheets {
                     for m in &s.items {
                         let (l, r, top, bottom) = match m {
-                            Mark::Text { x, y, pt, bold, align, text } => {
+                            Mark::Text { x, y, pt, bold, align, text, .. } => {
                                 let w = text_width_mm(text, *pt, *bold);
                                 let l = match align {
                                     Align::Left => *x,
@@ -1780,9 +2392,102 @@ mod tests {
     }
 
     #[test]
+    fn executive_full_page_and_custom_fonts_render_cleanly() {
+        let rec = phone_sale();
+        for (template, font_name, accent, expect_pdf) in [
+            ("executive", "editorial", "#1e3a8a", b"/Times-Bold" as &[u8]),
+            ("minimal", "serif", "#065f46", b"/Times-Roman"),
+            ("classic", "mono", "#881337", b"/Courier"),
+        ] {
+            let opts = InvoiceOpts {
+                terms: "Garantía legal de 3 años.".into(),
+                copy: false,
+                vat_table: true,
+                template: template.into(),
+                font: font_name.into(),
+                accent: accent.into(),
+                iban: "ES12 3456 7890 1234 5678 9012".into(),
+            };
+            let sheets = invoice(&rec, None, &opts);
+            assert_eq!(sheets.len(), 1);
+            let all = texts(&sheets);
+            assert!(all.iter().any(|t| t.contains("ES12 3456 7890")), "missing IBAN for {template}/{font_name}");
+            let pdf = to_pdf(&sheets, &rec.number);
+            assert!(pdf.starts_with(b"%PDF-1.") && pdf.ends_with(b"%%EOF\n"));
+            assert!(has(&pdf, expect_pdf), "missing font {:?} for {template}/{font_name}", expect_pdf);
+        }
+        // Executive 1-line bill extends its architectural closure rule past the middle of the page
+        let short = invoice(&phone_sale(), None, &InvoiceOpts::default());
+        let max_line_y = short[0]
+            .items
+            .iter()
+            .filter_map(|m| match m {
+                Mark::Line { y1, y2, .. } if *y1 < BOTTOM - 10.0 => Some((*y1).max(*y2)),
+                _ => None,
+            })
+            .fold(0.0f32, f32::max);
+        assert!(max_line_y > 180.0, "expected full-page table balance, got {max_line_y}");
+        if let Some(dir) = std::env::var_os("TIQUET_DUMP_BILL_DIR") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let mut demo = phone_sale();
+            demo.shop.tagline = "Telefonía · Servicio Técnico".into();
+            demo.shop.email = "hola@mitiendamovil.es".into();
+            demo.shop.website = "mitiendamovil.es".into();
+            demo.note = Some("Garantía legal de 3 años. Equipo revisado en tienda.".into());
+            let render_svg = |s: &Sheet| -> String {
+                let esc = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+                let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 297" width="840" height="1188"><rect x="0" y="0" width="210" height="297" fill="#fff"/>"##);
+                for m in &s.items {
+                    match m {
+                        Mark::Rect { x, y, w, h, fill, stroke, fill_rgb, stroke_rgb, radius } => {
+                            let f = fill_rgb.clone().or_else(|| fill.map(|g| { let v = (g.clamp(0.0, 1.0) * 255.0).round() as u8; format!("rgb({v},{v},{v})") })).unwrap_or_else(|| "none".into());
+                            let st = if *stroke || stroke_rgb.is_some() { stroke_rgb.clone().unwrap_or_else(|| "#000".into()) } else { "none".into() };
+                            svg.push_str(&format!(r#"<rect x="{x:.2}" y="{y:.2}" width="{w:.2}" height="{h:.2}" rx="{radius:.2}" ry="{radius:.2}" fill="{f}" stroke="{st}" stroke-width="0.22"/>"#));
+                        }
+                        Mark::Line { x1, y1, x2, y2, width, color } => {
+                            let st = color.as_deref().unwrap_or("#000");
+                            svg.push_str(&format!(r#"<line x1="{x1:.2}" y1="{y1:.2}" x2="{x2:.2}" y2="{y2:.2}" stroke="{st}" stroke-width="{width:.2}"/>"#));
+                        }
+                        Mark::Text { x, y, pt, bold, align, text, face, invert, color } => {
+                            let ff = match face { FontFace::Serif => "Georgia,serif", FontFace::Mono => "Consolas,monospace", FontFace::Sans => "Helvetica,Arial,sans-serif" };
+                            let anc = match align { Align::Left => "start", Align::Right => "end", Align::Center => "middle" };
+                            let fw = if *bold { 700 } else { 400 };
+                            let col = color.as_deref().unwrap_or(if *invert { "#fff" } else { "#000" });
+                            let fs = pt * PT;
+                            svg.push_str(&format!(r#"<text x="{x:.2}" y="{y:.2}" font-family="{ff}" font-size="{fs:.2}" font-weight="{fw}" text-anchor="{anc}" fill="{col}">{}</text>"#, esc(text)));
+                        }
+                        Mark::Image { .. } => {}
+                    }
+                }
+                svg.push_str("</svg>");
+                svg
+            };
+            for (file, template, font_name, accent) in [
+                ("bill-1-editorial-suizo.svg", "executive", "sans", "#111111"),
+                ("bill-2-atelier-clasico.svg", "minimal", "editorial", "#111111"),
+                ("bill-3-contemporaneo.svg", "classic", "sans", "#111111"),
+                ("bill-4-color-esmeralda.svg", "executive", "editorial", "#065f46"),
+            ] {
+                let opts = InvoiceOpts {
+                    terms: "Garantía legal de 3 años en productos nuevos. Conserve esta factura para garantías o devoluciones en 15 días.".into(),
+                    copy: false,
+                    vat_table: true,
+                    template: template.into(),
+                    font: font_name.into(),
+                    accent: accent.into(),
+                    iban: "ES12 3456 7890 1234 5678 9012".into(),
+                };
+                let s = &invoice(&demo, None, &opts)[0];
+                std::fs::write(dir.join(file), render_svg(s)).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn the_pdf_is_well_formed() {
         let rec = phone_sale();
-        let sheets = invoice(&rec, Some(&logo()), &InvoiceOpts { terms: "Funda (silicona) \\ 2".into(), copy: true, vat_table: false });
+        let sheets = invoice(&rec, Some(&logo()), &InvoiceOpts { terms: "Funda (silicona) \\ 2".into(), copy: true, vat_table: false, ..InvoiceOpts::default() });
         let pdf = to_pdf(&sheets, "TF2026-000123");
         assert!(has(&pdf, br"(Funda \(silicona\) \\ 2)"));
         assert!(has(&pdf, b"/XObject << /Im1 7 0 R >>") && has(&pdf, b"/Subtype /Image /Width 300 /Height 120"));
@@ -1811,7 +2516,7 @@ mod tests {
                      solo se cambian por avería.";
         let mut rec = phone_sale();
         rec.qr = Some("https://www2.agenciatributaria.gob.es/wlpl/TIKE-CONT/ValidarQR?nif=12345678Z&numserie=TF2026-000123&fecha=10-11-2026&importe=840.00".into());
-        let opts = InvoiceOpts { terms: terms.into(), copy: false, vat_table: false };
+        let opts = InvoiceOpts { terms: terms.into(), copy: false, vat_table: false, ..InvoiceOpts::default() };
         let sheets = invoice(&rec, Some(&logo()), &opts);
         std::fs::write(dir.join("invoice-sample.pdf"), to_pdf(&sheets, &rec.number)).unwrap();
 
@@ -1819,7 +2524,7 @@ mod tests {
         long.lines.insert(0, line("Samsung Galaxy S24 Ultra 256 GB Titanio Negro · IMEI 356789012345678", 1, 129_900, 2100));
         let t = compute(&long.lines);
         (long.total_cents, long.vat) = (t.total_cents, t.vat);
-        let sheets = invoice(&long, Some(&logo()), &InvoiceOpts { terms: terms.into(), copy: true, vat_table: false });
+        let sheets = invoice(&long, Some(&logo()), &InvoiceOpts { terms: terms.into(), copy: true, vat_table: false, ..InvoiceOpts::default() });
         assert_eq!(sheets.len(), 2);
         std::fs::write(dir.join("invoice-sample-long.pdf"), to_pdf(&sheets, &long.number)).unwrap();
 
@@ -1842,7 +2547,7 @@ mod tests {
         let _ = std::fs::remove_file(&out);
         let mut rec = phone_sale();
         rec.qr = Some("https://www2.agenciatributaria.gob.es/wlpl/TIKE-CONT/ValidarQR?nif=12345678Z&numserie=TF2026-000123&fecha=10-11-2026&importe=840.00".into());
-        let sheets = invoice(&rec, Some(&logo()), &InvoiceOpts { terms: "Garantía de 3 años. Devoluciones en 15 días.".into(), copy: true, vat_table: false });
+        let sheets = invoice(&rec, Some(&logo()), &InvoiceOpts { terms: "Garantía de 3 años. Devoluciones en 15 días.".into(), copy: true, vat_table: false, ..InvoiceOpts::default() });
         win::draw("Microsoft Print to PDF", "Factura prueba", &sheets, 1, Some(&out)).unwrap();
         // the same sheets written directly, to lay one over the other
         std::fs::write(out.with_extension("direct.pdf"), to_pdf(&sheets, &rec.number)).unwrap();

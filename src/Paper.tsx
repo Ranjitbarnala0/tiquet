@@ -168,7 +168,8 @@ function Qr({ rows, module }: { rows: string[]; module: number }) {
 // Renders the exact lines the printer receives. Font A on these printers is
 // 12 dots wide on a 576-dot head, so one monospace column is one character
 // and the logo width converts straight from dots to `ch`.
-export function Paper({ lines, logo, cols, stamp, modern = true }: { lines: PLine[]; logo: Logo | null; cols: number; stamp?: string; modern?: boolean }) {
+export function Paper({ lines, logo, cols, stamp, modern = true, nameFont = 'sans' }: { lines: PLine[]; logo: Logo | null; cols: number; stamp?: string; modern?: boolean; nameFont?: string }) {
+  const headCls = nameFont === 'serif' ? ' paper-font-serif' : nameFont === 'mono' ? ' paper-font-mono' : nameFont === 'display' ? ' paper-font-display' : '';
   return (
     <div className="paper-wrap">
       <div className="paper-shadow">
@@ -187,7 +188,7 @@ export function Paper({ lines, logo, cols, stamp, modern = true }: { lines: PLin
                 if (v.k === 'qr') return <Qr key={i} rows={v.rows} module={v.module} />;
                 if (v.k === 'blank') return <div key={i} className="pl-m-blank" />;
                 if (v.k === 'rule') return <hr key={i} className={`pl-m-rule${v.heavy ? ' heavy' : ''}`} />;
-                if (v.k === 'heading') return <div key={i} className={`pl-m-head${v.big ? ' big' : ''}`}>{v.text}</div>;
+                if (v.k === 'heading') return <div key={i} className={`pl-m-head${v.big ? ' big' : ''}${headCls}`}>{v.text}</div>;
                 if (v.k === 'badge') return <div key={i} className="pl-m-badge"><span>{v.text}</span></div>;
                 if (v.k === 'pill') return <div key={i} className="pl-m-pill"><span>{v.text}</span></div>;
                 if (v.k === 'total') return <div key={i} className="pl-m-total"><span>{v.label}</span><strong>{v.amount}</strong></div>;

@@ -57,6 +57,10 @@ fn is_badge(s: &str) -> bool {
             | "FACTURA SIMPLIFICADA"
             | "FACTURA RECTIFICATIVA"
             | "FACTURA SIMPLIFICADA RECTIFICATIVA"
+            | "PRESUPUESTO"
+            | "ALBARÁN"
+            | "ALBARAN"
+            | "NOTA DE VENTA"
             | "TICKET"
             | "TICKET DE DEVOLUCIÓN"
             | "RESGUARDO DE REPARACIÓN"
@@ -258,6 +262,8 @@ pub fn method_label(m: &str) -> &'static str {
         "cash" => "Efectivo",
         "card" => "Tarjeta",
         "bizum" => "Bizum",
+        "transfer" => "Transferencia",
+        "mixed" => "Pago mixto",
         _ => "Otro",
     }
 }
@@ -278,6 +284,7 @@ fn refund_label(m: &str) -> &'static str {
         "cash" => "Devuelto en efectivo",
         "card" => "Devuelto a la tarjeta",
         "bizum" => "Devuelto por Bizum",
+        "transfer" => "Devuelto por transferencia",
         _ => "Devuelto",
     }
 }
@@ -429,6 +436,10 @@ pub struct TicketView<'a> {
     pub training: bool,
     // the address in the AEAT's QR, when VERI*FACTU recorded the ticket
     pub qr: Option<&'a str>,
+    // customizable document header & tax labels (empty = standard defaults)
+    pub doc_title: &'a str,
+    pub tax_label: &'a str,
+    pub tax_note: &'a str,
 }
 
 // What the shop chose to show; an invoice made out to a customer always
@@ -565,7 +576,7 @@ fn item_two_lines(d: &mut Doc, l: &SaleLine) {
     d.pair(&format!("  {} x {}", l.qty, fmt(l.unit_cents)), &fmt(l.total()), false, Size::Normal);
 }
 
-fn vat_table(d: &mut Doc, t: &Totals) {
+fn vat_table(d: &mut Doc, t: &Totals, label: &str) {
     let w = ((d.cols - 6) / 3).min(12);
     let first = d.cols - 3 * w;
     let cells: Vec<[String; 4]> = t.vat.iter().map(|r| [fmt_rate(r.vat_bp), fmt(r.base_cents), fmt(r.vat_cents), fmt(r.total_cents)]).collect();
@@ -574,9 +585,9 @@ fn vat_table(d: &mut Doc, t: &Totals) {
     // need the room get a line each.
     if cells.iter().any(|c| len(&c[0]) >= first || c[1..].iter().any(|a| len(a) >= w)) {
         for c in &cells {
-            d.left(&format!("IVA {}", c[0]), false, Size::Normal);
-            for (label, amount) in ["Base", "Cuota", "Total"].iter().zip(&c[1..]) {
-                d.pair(label, amount, false, Size::Normal);
+            d.left(&format!("{label} {}", c[0]), false, Size::Normal);
+            for (name, amount) in ["Base", "Cuota", "Total"].iter().zip(&c[1..]) {
+                d.pair(name, amount, false, Size::Normal);
             }
         }
         return;
@@ -584,7 +595,7 @@ fn vat_table(d: &mut Doc, t: &Totals) {
     let row = |a: &str, b: &str, c: &str, e: &str| {
         format!("{}{}{}{}", pad_right(a, first), pad_left(b, w), pad_left(c, w), pad_left(e, w))
     };
-    d.raw(row("IVA", "BASE", "CUOTA", "TOTAL"), false, Size::Normal);
+    d.raw(row(&label.to_uppercase(), "BASE", "CUOTA", "TOTAL"), false, Size::Normal);
     for c in &cells {
         d.raw(row(&c[0], &c[1], &c[2], &c[3]), false, Size::Normal);
     }
@@ -612,22 +623,41 @@ pub fn ticket(v: &TicketView, s: &Settings, logo: bool) -> Vec<Line> {
     header(&mut d, v.shop, fiscal_customer);
     d.blank();
     let refund = v.kind == "refund";
-    let title = match (fiscal_customer, refund, fiscal(v.shop)) {
-        (true, false, _) => "FACTURA",
-        (true, true, _) => "FACTURA RECTIFICATIVA",
-        (false, false, true) => "FACTURA SIMPLIFICADA",
-        (false, true, true) => "FACTURA SIMPLIFICADA RECTIFICATIVA",
-        (false, false, false) => "TICKET",
-        (false, true, false) => "TICKET DE DEVOLUCIÓN",
+    let custom_title = if !v.doc_title.trim().is_empty() {
+        v.doc_title.trim()
+    } else if !fiscal_customer && !refund {
+        v.shop.custom_title.trim()
+    } else {
+        ""
     };
-    d.center(title, true, Size::Normal);
+    let title_owned;
+    let title = if !custom_title.is_empty() {
+        title_owned = custom_title.to_uppercase();
+        title_owned.as_str()
+    } else {
+        match (fiscal_customer, refund, fiscal(v.shop)) {
+            (true, false, _) => "FACTURA",
+            (true, true, _) => "FACTURA RECTIFICATIVA",
+            (false, false, true) => "FACTURA SIMPLIFICADA",
+            (false, true, true) => "FACTURA SIMPLIFICADA RECTIFICATIVA",
+            (false, false, false) => "TICKET",
+            (false, true, false) => "TICKET DE DEVOLUCIÓN",
+        }
+    };
+    if fiscal_customer || v.qr.is_some() || v.shop.show_title.unwrap_or(true) {
+        d.center(title, true, Size::Normal);
+    }
     d.pair(&format!("Nº {}", v.number), &datetime(v.issued_at), false, Size::Normal);
     if let Some(c) = v.customer {
         if !c.name.trim().is_empty() {
             d.left(&format!("Cliente: {}", c.name.trim()), false, Size::Normal);
         }
         if !c.nif.trim().is_empty() {
-            d.left(&format!("NIF: {}", c.nif.trim()), false, Size::Normal);
+            let doc_lbl = match c.doc_type.trim() {
+                "" | "DNI/NIE" | "NIF" => "NIF",
+                other => other,
+            };
+            d.left(&format!("{doc_lbl}: {}", c.nif.trim()), false, Size::Normal);
         }
         if !c.phone.trim().is_empty() {
             d.left(&format!("Tel.: {}", c.phone.trim()), false, Size::Normal);
@@ -660,27 +690,46 @@ pub fn ticket(v: &TicketView, s: &Settings, logo: bool) -> Vec<Line> {
     d.rule('=');
     d.pair("TOTAL", &format!("{} €", fmt(v.totals.total_cents)), true, Size::Big);
     d.rule('=');
-    if let Some(p) = v.payment {
-        if refund {
-            d.pair(refund_label(&p.method), &fmt(p.tendered_cents.abs()), false, Size::Normal);
-        } else {
-            d.pair(method_label(&p.method), &fmt(p.tendered_cents), false, Size::Normal);
-            // the change, when there was any to give
-            if p.method == "cash" && p.change_cents != 0 {
-                d.pair("Cambio", &fmt(p.change_cents), false, Size::Normal);
+    let show_pay = v.shop.show_payment.unwrap_or(true) || fiscal_customer;
+    if show_pay {
+        if let Some(p) = v.payment {
+            if refund {
+                d.pair(refund_label(&p.method), &fmt(p.tendered_cents.abs()), false, Size::Normal);
+            } else if p.method == "mixed" {
+                d.pair(method_label(&p.method), &fmt(p.tendered_cents), false, Size::Normal);
+                if let Some(sp) = p.splits {
+                    for (lbl, c) in [
+                        ("  Efectivo", sp.cash_cents),
+                        ("  Tarjeta", sp.card_cents),
+                        ("  Bizum", sp.bizum_cents),
+                        ("  Transferencia", sp.transfer_cents),
+                    ] {
+                        if c != 0 {
+                            d.pair(lbl, &fmt(c), false, Size::Normal);
+                        }
+                    }
+                }
+            } else {
+                d.pair(method_label(&p.method), &fmt(p.tendered_cents), false, Size::Normal);
+                // the change, when there was any to give
+                if p.method == "cash" && p.change_cents != 0 {
+                    d.pair("Cambio", &fmt(p.change_cents), false, Size::Normal);
+                }
             }
         }
     }
+    let tax_lbl = if v.tax_label.trim().is_empty() { "IVA" } else { v.tax_label.trim() };
     let table = v.vat == VatView::Full && !v.totals.vat.is_empty();
     if table {
-        if v.payment.is_some() {
+        if show_pay && v.payment.is_some() {
             d.rule('-');
         }
-        vat_table(&mut d, v.totals);
+        vat_table(&mut d, v.totals, tax_lbl);
     }
-    if table || v.payment.is_some() {
+    if table || (show_pay && v.payment.is_some()) {
         d.rule('-');
     }
+    let show_count = v.shop.show_items_count.unwrap_or(true);
     let count = if refund {
         format!("Artículos devueltos: {}", -v.totals.item_count)
     } else {
@@ -689,12 +738,21 @@ pub fn ticket(v: &TicketView, s: &Settings, logo: bool) -> Vec<Line> {
     // Without the table the rate is still printed, as a simplified invoice
     // asks; a shop that wants nothing about VAT on its paper gets just that.
     let rates: Vec<String> = v.totals.vat.iter().map(|r| fmt_rate(r.vat_bp)).collect();
-    let words = match v.vat {
-        VatView::None => String::new(),
-        VatView::Note if !rates.is_empty() => format!("IVA {} incluido", rates.join(" y ")),
-        _ => "IVA incluido".to_string(),
+    let custom_tax_note = v.tax_note.trim();
+    let words = if !custom_tax_note.is_empty() {
+        custom_tax_note.to_string()
+    } else {
+        match v.vat {
+            VatView::None => String::new(),
+            VatView::Note if !rates.is_empty() => format!("{tax_lbl} {} incluido", rates.join(" y ")),
+            _ => format!("{tax_lbl} incluido"),
+        }
     };
-    d.pair(&count, &words, false, Size::Normal);
+    if show_count {
+        d.pair(&count, &words, false, Size::Normal);
+    } else if !words.is_empty() {
+        d.center(&words, false, Size::Normal);
+    }
     if let Some(n) = v.note.map(str::trim).filter(|n| !n.is_empty()) {
         d.blank();
         for l in n.lines() {
@@ -741,6 +799,9 @@ pub fn record(r: &TicketRecord, s: &Settings, logo: bool, copy: bool) -> Vec<Lin
         customer: r.customer.as_ref(),
         training: r.training,
         qr: r.qr.as_deref(),
+        doc_title: &r.doc_title,
+        tax_label: &r.tax_label,
+        tax_note: &r.tax_note,
     };
     ticket(&v, s, logo)
 }
@@ -971,6 +1032,7 @@ pub fn summary(sum: &Summary, day: &book::Summary, from: &str, to: &str, s: &Set
         vat_table(
             &mut d,
             &Totals { total_cents: sum.total_cents, item_count: sum.items, vat: sum.vat.clone() },
+            "IVA",
         );
     }
     if day.recharge_count > 0 || day.expense_cents != 0 {
@@ -1041,7 +1103,7 @@ pub fn cash_close(s: &Settings, session: &Session, drawer: &Drawer, sum: &Summar
     d.pair("TOTAL", &format!("{} €", fmt(sum.total_cents)), true, Size::Big);
     if !sum.vat.is_empty() {
         d.rule('-');
-        vat_table(&mut d, &Totals { total_cents: sum.total_cents, item_count: sum.items, vat: sum.vat.clone() });
+        vat_table(&mut d, &Totals { total_cents: sum.total_cents, item_count: sum.items, vat: sum.vat.clone() }, "IVA");
     }
     d.rule('=');
     d.center("EFECTIVO", true, Size::Normal);
@@ -1157,7 +1219,7 @@ mod tests {
     fn render(cols: u32, codepage: &str, lines: &[SaleLine]) -> Vec<Line> {
         let s = Settings { columns: cols, codepage: codepage.into(), ..Settings::default() };
         let totals = compute(lines);
-        let pay = Payment { method: "cash".into(), tendered_cents: 5000, change_cents: 5000 - totals.total_cents, machine: None };
+        let pay = Payment { method: "cash".into(), tendered_cents: 5000, change_cents: 5000 - totals.total_cents, machine: None, splits: None };
         let shop = shop();
         let v = TicketView {
             shop: &shop,
@@ -1177,6 +1239,9 @@ mod tests {
             customer: None,
             training: false,
             qr: None,
+            doc_title: "",
+            tax_label: "",
+            tax_note: "",
         };
         ticket(&v, &s, true)
     }
@@ -1201,7 +1266,7 @@ mod tests {
         // paid with the exact money: no line for a change of 0,00
         let s = Settings { columns: 48, ..Settings::default() };
         let totals = compute(std::slice::from_ref(&phone));
-        let pay = Payment { method: "cash".into(), tendered_cents: totals.total_cents, change_cents: 0, machine: None };
+        let pay = Payment { method: "cash".into(), tendered_cents: totals.total_cents, change_cents: 0, machine: None, splits: None };
         let shop = shop();
         let v = TicketView {
             shop: &shop,
@@ -1221,6 +1286,9 @@ mod tests {
             customer: None,
             training: false,
             qr: None,
+            doc_title: "",
+            tax_label: "",
+            tax_note: "",
         };
         let out = plain(&ticket(&v, &s, false), 48);
         assert!(out.contains("Efectivo") && !out.lines().any(|l| l.starts_with("Cambio ")) && !out.contains("IVA") && out.contains("Garantía 1 año"), "{out}");
@@ -1229,7 +1297,7 @@ mod tests {
     fn render_refund(cols: u32, lines: &[SaleLine]) -> Vec<Line> {
         let s = Settings { columns: cols, ..Settings::default() };
         let totals = compute(lines);
-        let pay = Payment { method: "cash".into(), tendered_cents: totals.total_cents, change_cents: 0, machine: None };
+        let pay = Payment { method: "cash".into(), tendered_cents: totals.total_cents, change_cents: 0, machine: None, splits: None };
         let shop = shop();
         let v = TicketView {
             shop: &shop,
@@ -1249,6 +1317,9 @@ mod tests {
             customer: None,
             training: false,
             qr: None,
+            doc_title: "",
+            tax_label: "",
+            tax_note: "",
         };
         ticket(&v, &s, false)
     }
@@ -1258,7 +1329,7 @@ mod tests {
         let s = Settings { show_vat: false, ..Settings::default() };
         let lines = sample_lines(2100);
         let totals = compute(&lines);
-        let pay = Payment { method: "card".into(), tendered_cents: totals.total_cents, change_cents: 0, machine: None };
+        let pay = Payment { method: "card".into(), tendered_cents: totals.total_cents, change_cents: 0, machine: None, splits: None };
         let shop = ShopInfo { legal_name: "Juan Pérez García".into(), ..shop() };
         let acme = Customer { name: "Acme Telecom SL".into(), nif: "B12345674".into(), address: "Rambla 5\n17001 Girona".into(), ..Customer::default() };
         let v = TicketView {
@@ -1279,6 +1350,9 @@ mod tests {
             customer: Some(&acme),
             training: false,
             qr: None,
+            doc_title: "",
+            tax_label: "",
+            tax_note: "",
         };
         let body: Vec<String> = texts(&ticket(&v, &s, false)).into_iter().map(|(t, _)| t).collect();
         let has = |x: &str| assert!(body.iter().any(|l| l.contains(x)), "missing {x:?} in\n{}", body.join("\n"));
@@ -1321,6 +1395,9 @@ mod tests {
             customer: None,
             training: true,
             qr: None,
+            doc_title: "",
+            tax_label: "",
+            tax_note: "",
         };
         let body: Vec<String> = texts(&ticket(&v, &Settings { show_vat: false, ..Settings::default() }, false)).into_iter().map(|(t, _)| t).collect();
         assert!(body.iter().any(|l| l.ends_with("IVA 21% y 10% incluido")), "{}", body.join("\n"));

@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Ban, Building2, Check, FileDown, FilePlus2, FileText, Pencil, Plus, Printer, ReceiptText, Search, Share2, Tag, Trash2, TriangleAlert, UserRound } from 'lucide-react';
+import { Ban, Building2, Check, FileDown, FilePlus2, FileText, Lock, Pencil, Plus, Printer, ReceiptText, Search, Share2, Tag, Trash2, TriangleAlert, Undo2, UserRound, Users } from 'lucide-react';
 import { call, toError } from './api';
-import { dateTime, eur, fmt, isoDate, parseMoney, rate, VAT_RATES } from './format';
+import { dateTime, eur, fmt, isoDate, parseMoney, parseVatRates, rate } from './format';
 import { errorText, isPrinterSetup, isTransient, tr, warningText } from './i18n';
 import { cardMachines } from './machines';
 import { customerNif } from './nif';
 import { Paper } from './Paper';
+import { PartnerBanner } from './PartnerBanner';
 import { PrinterPick, type OneOff } from './PrinterPick';
+import { RefundModal } from './Refund';
 import { ShareDialog } from './Share';
 import { SheetView, type Sheet } from './Sheets';
 import { useToast } from './toast';
-import type { Customer, Finalized, KnownCustomer, Logo, Method, PLine, Product, SaleLine, Settings, TicketRecord, User } from './types';
+import type { Customer, CustomerRow, Finalized, KnownCustomer, Logo, Method, PartnerBundle, PaymentSplits, PLine, Product, SaleLine, Settings, TicketRecord, User } from './types';
 import { Empty, Field, Modal, Segmented } from './ui';
 
 // Facturas: bills made on their own page. A simple bill needs nothing from
@@ -66,6 +68,8 @@ const METHOD: Record<Method, () => string> = {
   cash: () => tr('Efectivo', 'Cash'),
   card: () => tr('Tarjeta', 'Card'),
   bizum: () => 'Bizum',
+  transfer: () => tr('Transferencia', 'Transfer'),
+  mixed: () => tr('Pago mixto', 'Mixed'),
 };
 
 // the price with VAT a line is sold at, from what was typed
@@ -161,6 +165,7 @@ interface PageProps {
   settings: Settings;
   products: Product[];
   logo: Logo | null;
+  partnerBundle: PartnerBundle;
   onSetupPrinter?: () => void;
   // this PC's settings changed here (its A4 printer, kept from a pick)
   onSettings?: (s: Settings) => void;
@@ -173,7 +178,7 @@ interface PageProps {
   active?: boolean;
 }
 
-export function Invoices({ user, settings, products, logo, onSetupPrinter, onSettings, draftKey, fix, onFixTaken, active = true }: PageProps) {
+export function Invoices({ user, settings, products, logo, partnerBundle, onSetupPrinter, onSettings, draftKey, fix, onFixTaken, active = true }: PageProps) {
   const [view, setView] = useState<'new' | 'list'>('new');
   const [fixing, setFixing] = useState<TicketRecord | null>(fix ?? null);
   useEffect(() => {
@@ -244,6 +249,8 @@ export function Invoices({ user, settings, products, logo, onSetupPrinter, onSet
           <BillList
             user={user}
             settings={settings}
+            logo={logo}
+            partnerBundle={partnerBundle}
             selId={selId}
             setSelId={setSelId}
             reload={reload}
@@ -316,10 +323,24 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
   // once someone has ticked or unticked the box, it is theirs
   const vatChosen = useRef(draft ? !!draft.vatChosen : !!from);
   const [net, setNet] = useState(start.net);
+  const vatRates = useMemo(() => parseVatRates(settings.customVatRates), [settings.customVatRates]);
+  const vfLocked = settings.verifactu !== 'off';
+  const strictVf = settings.verifactu === 'prod';
   const [note, setNote] = useState(draft?.note ?? from?.note ?? '');
+  const [docTitle, setDocTitle] = useState(from?.docTitle ?? '');
+  const [customNumber, setCustomNumber] = useState('');
+  const [customAt, setCustomAt] = useState('');
+  const [taxLabel, setTaxLabel] = useState(from?.taxLabel ?? settings.taxLabel ?? 'IVA');
+  const [taxNote, setTaxNote] = useState(from?.taxNote ?? '');
+  const [customRate, setCustomRate] = useState('');
+  const [splitText, setSplitText] = useState({ cash: '', card: '', bizum: '', transfer: '' });
+  const [custDir, setCustDir] = useState(false);
+  const [custList, setCustList] = useState<CustomerRow[]>([]);
+  const [custQ, setCustQ] = useState('');
   const [full, setFull] = useState(draft ? !!draft.full : !!from?.customer);
   const [customer, setCustomer] = useState<Customer>(() => ({
     name: '',
+    docType: 'DNI/NIE',
     nif: '',
     address: '',
     phone: '',
@@ -434,8 +455,16 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
       productId: p.l.productId,
     }));
   const total = out.reduce((s, l) => s + l.qty * l.unitCents, 0);
+  const splits: PaymentSplits = {
+    cashCents: Math.max(0, parseMoney(splitText.cash || '0', 999_999_999) ?? 0),
+    cardCents: Math.max(0, parseMoney(splitText.card || '0', 999_999_999) ?? 0),
+    bizumCents: Math.max(0, parseMoney(splitText.bizum || '0', 999_999_999) ?? 0),
+    transferCents: Math.max(0, parseMoney(splitText.transfer || '0', 999_999_999) ?? 0),
+  };
+  const splitSum = splits.cashCents + splits.cardCents + splits.bizumCents + splits.transferCents;
   const custClean: Customer = {
     name: customer.name.trim(),
+    docType: customer.docType || 'DNI/NIE',
     nif: customer.nif.trim(),
     address: customer.address.trim(),
     phone: (customer.phone ?? '').trim(),
@@ -443,6 +472,26 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
   };
   const hasCust = !!(custClean.name || custClean.nif || custClean.address || custClean.phone || custClean.email);
   const who = full && hasCust ? custClean : undefined;
+  const customAtIso = customAt ? (customAt.length === 16 ? `${customAt}:00` : customAt) : undefined;
+  const vatView = showVat ? 'full' : 'none';
+  const loadCustDir = useCallback((queryText = custQ) => {
+    call<CustomerRow[]>('customers.list', { q: queryText.trim() })
+      .then(setCustList)
+      .catch(() => setCustList([]));
+  }, [custQ]);
+  const saveCurrentCustomer = async () => {
+    if (!custClean.name) {
+      toast.error(tr('Escribe el nombre del cliente primero', 'Enter customer name first'));
+      return;
+    }
+    try {
+      await call('customers.save', { id: 0, name: custClean.name, docType: custClean.docType ?? 'DNI/NIE', nif: custClean.nif, address: custClean.address, phone: custClean.phone ?? '', email: custClean.email ?? '', notes: '' });
+      toast.ok(tr('Cliente guardado en el directorio', 'Customer saved to directory'));
+      if (custDir) loadCustDir();
+    } catch (e) {
+      toast.error(errorText(e));
+    }
+  };
 
   // what is typed is kept until the bill is issued
   const typed = lines.some((l) => l.name.trim() || l.price.trim() || l.imei.trim()) || (full && hasCust) || !!note.trim();
@@ -460,12 +509,14 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
   const issuerNif = ((settings.billIdentityMode !== 'shop' ? settings.billNif : '') ?? '').trim() || settings.shopNif.trim();
   const missing: { text: string; focus: string }[] = [];
   const needFiscal = total > SIMPLIFIED_LIMIT || !!custClean.nif;
+  const nifWarn = !strictVf && !!custClean.nif && (!custClean.docType || custClean.docType === 'DNI/NIE') && !customerNif(custClean.nif);
   if (full) {
     if (needFiscal && !custClean.name) missing.push({ text: tr('el nombre del cliente', "the customer's name"), focus: 'bill-name' });
-    if (custClean.nif && !customerNif(custClean.nif)) missing.push({ text: tr('un NIF válido del cliente', 'a valid customer NIF'), focus: 'bill-nif' });
+    if (strictVf && custClean.nif && !customerNif(custClean.nif)) missing.push({ text: tr('un NIF válido del cliente', 'a valid customer NIF'), focus: 'bill-nif' });
     if (total > SIMPLIFIED_LIMIT && !custClean.nif) missing.push({ text: tr('el NIF del cliente (pasa de 3.000 €)', "the customer's NIF (over 3,000 EUR)"), focus: 'bill-nif' });
     if (needFiscal && !issuerNif) missing.push({ text: tr('el NIF de la tienda (Ajustes › Comercio)', "the shop's NIF (Settings › Shop)"), focus: '' });
   }
+  if (method === 'mixed' && splitSum !== total) missing.push({ text: tr('repartir el pago mixto hasta el total', 'balance mixed payment to total'), focus: '' });
   if (filled.length === 0) missing.push({ text: tr('lo que se vende', 'what is sold'), focus: `line-${lines[0]?.key}-name` });
   filled.forEach((p, i) => {
     if (long(p)) missing.push({ text: tr(`la línea ${i + 1} más corta (nombre e IMEI, 120 letras)`, `line ${i + 1} shorter (name and IMEI, 120 letters)`), focus: `line-${p.l.key}-name` });
@@ -475,20 +526,49 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
   if (!full && total > SIMPLIFIED_LIMIT) missing.push({ text: tr('los datos del cliente: pasa de 3.000 €', "the customer's details: over 3,000 EUR"), focus: '' });
 
   // the page as it will come out, a moment after each change
-  const previewKey = JSON.stringify({ format, out, who, method, replaces: from?.id, showVat, note: note.trim() });
+  const previewKey = JSON.stringify({
+    format,
+    out,
+    who,
+    method,
+    splits: method === 'mixed' ? splits : undefined,
+    replaces: from?.id,
+    showVat,
+    vatView,
+    note: note.trim(),
+    docTitle: docTitle.trim() || undefined,
+    customNumber: !vfLocked && customNumber.trim() ? customNumber.trim() : undefined,
+    customAt: !vfLocked && customAtIso ? customAtIso : undefined,
+    taxLabel: taxLabel.trim() || undefined,
+    taxNote: taxNote.trim() || undefined,
+  });
   useEffect(() => {
     const n = ++seq.current;
     setPreviewing(true);
     const t = window.setTimeout(() => {
       const args = JSON.parse(previewKey);
+      const body = {
+        lines: args.out,
+        customer: args.who,
+        payment: { method: args.method, splits: args.splits },
+        replaces: args.replaces,
+        showVat: args.showVat,
+        vatView: args.vatView,
+        note: args.note,
+        docTitle: args.docTitle,
+        customNumber: args.customNumber,
+        customAt: args.customAt,
+        taxLabel: args.taxLabel,
+        taxNote: args.taxNote,
+      };
       const req =
         args.format === 'a4'
-          ? call<{ sheets: Sheet[]; number: string }>('invoices.preview', { lines: args.out, customer: args.who, payment: { method: args.method }, replaces: args.replaces, showVat: args.showVat, note: args.note }).then((r) => {
+          ? call<{ sheets: Sheet[]; number: string }>('invoices.preview', body).then((r) => {
               if (n !== seq.current) return;
               setSheets(r.sheets);
               setNumber(r.number);
             })
-          : call<{ lines: PLine[]; number: string }>('sale.preview', { lines: args.out, customer: args.who, payment: { method: args.method }, replaces: args.replaces, showVat: args.showVat, note: args.note, bill: true }).then((r) => {
+          : call<{ lines: PLine[]; number: string }>('sale.preview', { ...body, bill: true }).then((r) => {
               if (n !== seq.current) return;
               setTicket(r.lines);
               setNumber(r.number);
@@ -530,7 +610,11 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
       const send = () =>
         call<Finalized>('sale.finalize', {
           lines: out,
-          payment: { method, machine: method === 'card' ? machine : undefined },
+          payment: {
+            method,
+            machine: method === 'card' || (method === 'mixed' && splits.cardCents > 0) ? machine : undefined,
+            splits: method === 'mixed' ? splits : undefined,
+          },
           customer: full && hasCust ? custClean : undefined,
           saleId: saleId.current,
           expectedCents: total,
@@ -540,7 +624,13 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
           printer: printer ?? undefined,
           replaces: from?.id,
           showVat,
+          vatView,
           note: note.trim() || undefined,
+          docTitle: docTitle.trim() || undefined,
+          customNumber: !vfLocked && customNumber.trim() ? customNumber.trim() : undefined,
+          customAt: !vfLocked && customAtIso ? customAtIso : undefined,
+          taxLabel: taxLabel.trim() || undefined,
+          taxNote: taxNote.trim() || undefined,
         });
       // changed after an answer that never came back: it is another bill,
       // and the one saved before is named so it can be voided if it is one
@@ -665,9 +755,30 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
                     )}
                   </div>
                 </Field>
-                <Field label={tr('NIF / CIF / NIE (opcional si no pide factura completa)', 'NIF / CIF / NIE (optional unless full invoice)')} error={customer.nif.trim() && !customerNif(customer.nif) ? tr('Revisa el NIF: la letra no coincide', 'Check the NIF: the letter does not match') : undefined}>
-                  <input data-id="bill-nif" value={customer.nif} onChange={(e) => setCustomer({ ...customer, nif: e.target.value.toUpperCase() })} placeholder="B12345674" autoComplete="off" />
+                <Field
+                  label={tr('Documento (cualquier país)', 'ID document (any country)')}
+                  error={strictVf && customer.nif.trim() && !customerNif(customer.nif) ? tr('Revisa el NIF: la letra no coincide', 'Check the NIF: the letter does not match') : undefined}
+                  hint={nifWarn ? tr('Formato no español (se permite sin VERI*FACTU prod)', 'Non-Spanish format (allowed outside VERI*FACTU prod)') : undefined}
+                >
+                  <div className="doc-combo">
+                    <select value={customer.docType || 'DNI/NIE'} onChange={(e) => setCustomer({ ...customer, docType: e.target.value })}>
+                      <option value="DNI/NIE">DNI/NIE</option>
+                      <option value="Pasaporte">{tr('Pasaporte', 'Passport')}</option>
+                      <option value="CIF/VAT">CIF/VAT</option>
+                      <option value="Otro">{tr('Otro', 'Other')}</option>
+                    </select>
+                    <input data-id="bill-nif" value={customer.nif} onChange={(e) => setCustomer({ ...customer, nif: e.target.value.toUpperCase() })} placeholder="B12345674 / AB-994021" maxLength={32} autoComplete="off" />
+                  </div>
                 </Field>
+              </div>
+              <div className="row-gap">
+                <button type="button" className="btn sm" onClick={() => { setCustDir(true); loadCustDir(''); }}>
+                  <Users size={14} />
+                  {tr('Directorio de clientes', 'Saved customers')}
+                </button>
+                <button type="button" className="btn btn-ghost sm" onClick={saveCurrentCustomer} disabled={!custClean.name}>
+                  {tr('Guardar cliente', 'Save customer')}
+                </button>
               </div>
               <div className="grid2">
                 <Field label={tr('Teléfono (opcional)', 'Phone (optional)')}>
@@ -687,21 +798,23 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
         <section className="bill-card">
           <div className="bill-card-head">
             <h3>{tr('Qué se vende', 'What is sold')}</h3>
-            <label
-              className="bill-check"
-              title={tr('Marcada, la factura lleva la base, el tipo y la cuota de IVA. Sin marcar, solo artículos, precios y total.', 'Ticked, the invoice carries the net amount, the rate and the VAT. Unticked, only items, prices and the total.')}
-            >
-              <input
-                data-id="bill-vat"
-                type="checkbox"
-                checked={showVat}
-                onChange={(e) => {
-                  vatChosen.current = true;
-                  toggleVat(e.target.checked);
-                }}
-              />
-              {tr('Mostrar el IVA en la factura', 'Show VAT on the invoice')}
-            </label>
+            <Segmented
+              value={!showVat ? 'none' : net ? 'excl' : 'incl'}
+              onChange={(mode) => {
+                vatChosen.current = true;
+                if (mode === 'none') {
+                  toggleVat(false);
+                } else {
+                  setShowVat(true);
+                  if ((mode === 'excl') !== net) switchNet(mode === 'excl');
+                }
+              }}
+              options={[
+                { value: 'incl', label: tr(`${taxLabel || 'IVA'} incluido`, `${taxLabel || 'VAT'} incl.`) },
+                { value: 'excl', label: tr(`+ ${taxLabel || 'IVA'} aparte`, `+ ${taxLabel || 'VAT'} excl.`) },
+                { value: 'none', label: tr(`Sin ${taxLabel || 'IVA'} / REBU`, `No ${taxLabel || 'VAT'} / REBU`) },
+              ]}
+            />
           </div>
           <datalist id="bill-products">
             {products
@@ -755,8 +868,8 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
                     <span>€</span>
                   </div>
                   {showVat && (
-                    <select className="bl-vat" value={l.vatBp} onChange={(e) => set(l.key, { vatBp: Number(e.target.value), exact: undefined })} aria-label="IVA">
-                      {VAT_RATES.map((v) => (
+                    <select className="bl-vat" value={l.vatBp} onChange={(e) => set(l.key, { vatBp: Number(e.target.value), exact: undefined })} aria-label={taxLabel || 'IVA'}>
+                      {[...new Set([...vatRates, l.vatBp])].map((v) => (
                         <option key={v} value={v}>
                           {rate(v)}
                         </option>
@@ -790,10 +903,29 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
               {tr('Descuento', 'Discount')}
             </button>
             {showVat && (
-              <label className="bill-check">
-                <input type="checkbox" checked={!net} onChange={(e) => switchNet(!e.target.checked)} />
-                {tr('Precios con IVA incluido', 'Prices include VAT')}
-              </label>
+              <span className="bill-custom-rate">
+                <input
+                  value={customRate}
+                  onChange={(e) => setCustomRate(e.target.value)}
+                  inputMode="decimal"
+                  placeholder={tr('% libre (ej. 3,78)', 'Custom % (3.78)')}
+                  aria-label={tr('Tipo de impuesto personalizado', 'Custom tax rate')}
+                />
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => {
+                    const n = Number(customRate.replace(',', '.').replace('%', '').trim());
+                    if (!Number.isFinite(n) || n < 0 || n > 100) return;
+                    const bp = Math.round(n * 100);
+                    const last = lines[lines.length - 1];
+                    if (last) set(last.key, { vatBp: bp, exact: undefined });
+                    setCustomRate('');
+                  }}
+                >
+                  {tr('Aplicar %', 'Apply %')}
+                </button>
+              </span>
             )}
           </div>
           {showVat && (
@@ -807,12 +939,78 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
           <Field label={tr('Nota en la factura (opcional)', 'Note on the invoice (optional)')}>
             <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} maxLength={400} placeholder={tr('Garantía, estado del teléfono, nombre del cliente…', "Warranty, the phone's condition, the customer's name…")} />
           </Field>
+          <div className="bill-freedom">
+            <div className="grid2">
+              <Field label={tr('Título del documento (opcional)', 'Document title (optional)')}>
+                <input list="doc-titles" value={docTitle} onChange={(e) => setDocTitle(e.target.value)} maxLength={48} placeholder={tr('Automático (Factura / Simplificada)', 'Automatic (Invoice / Simplified)')} />
+                <datalist id="doc-titles">
+                  <option value="Factura" />
+                  <option value="Factura Simplificada" />
+                  <option value="Presupuesto" />
+                  <option value="Albarán" />
+                  <option value="Nota de venta" />
+                </datalist>
+              </Field>
+              <Field label={tr('Etiqueta impuesto', 'Tax label')}>
+                <input value={taxLabel} onChange={(e) => setTaxLabel(e.target.value)} maxLength={16} placeholder="IVA / IGIC / REBU" />
+              </Field>
+            </div>
+            <Field label={tr('Nota fiscal / exención (opcional)', 'Tax note / exemption (optional)')}>
+              <input value={taxNote} onChange={(e) => setTaxNote(e.target.value)} maxLength={120} placeholder={tr('Ej. REBU incluido, Exento de IVA…', 'e.g. Margin scheme, VAT exempt…')} />
+            </Field>
+            {vfLocked ? (
+              <p className="bill-lock-note">
+                <Lock size={13} />
+                {tr('VERI*FACTU activo: el número y la fecha se asignan automáticamente.', 'VERI*FACTU active: number and date are assigned automatically.')}
+              </p>
+            ) : (
+              <div className="grid2">
+                <Field label={tr('Nº personalizado (opcional)', 'Custom number (optional)')}>
+                  <input value={customNumber} onChange={(e) => setCustomNumber(e.target.value)} maxLength={40} placeholder={tr('Automático', 'Automatic')} />
+                </Field>
+                <Field label={tr('Fecha y hora (opcional)', 'Date & time (optional)')}>
+                  <input type="datetime-local" value={customAt} onChange={(e) => setCustomAt(e.target.value)} />
+                </Field>
+              </div>
+            )}
+          </div>
         </section>
 
         <section className="bill-card">
           <h3>{tr('Cómo se paga', 'How it is paid')}</h3>
-          <Segmented value={method} onChange={setMethod} options={(['cash', 'card', 'bizum'] as Method[]).map((m) => ({ value: m, label: METHOD[m]() }))} />
-          {method === 'card' && cards.length > 1 && (
+          <Segmented
+            value={method}
+            onChange={(m) => {
+              setMethod(m);
+              if (m === 'mixed' && splitSum === 0) setSplitText({ cash: fmt(total), card: '', bizum: '', transfer: '' });
+            }}
+            options={(['cash', 'card', 'bizum', 'transfer', 'mixed'] as Method[])
+              .filter((m) => m !== 'transfer' || settings.payTransfer !== false)
+              .map((m) => ({ value: m, label: METHOD[m]() }))}
+          />
+          {method === 'mixed' && (
+            <div className="split-box" style={{ marginTop: 10 }}>
+              <div className="split-grid">
+                {([
+                  ['cash', tr('Efectivo', 'Cash')],
+                  ['card', tr('Tarjeta', 'Card')],
+                  ['bizum', 'Bizum'],
+                  ['transfer', tr('Transferencia', 'Transfer')],
+                ] as const).map(([key, label]) => (
+                  <Field key={key} label={label}>
+                    <div className="money-input">
+                      <input value={splitText[key]} onChange={(e) => setSplitText((cur) => ({ ...cur, [key]: e.target.value }))} placeholder="0,00" inputMode="decimal" />
+                      <span>€</span>
+                    </div>
+                  </Field>
+                ))}
+              </div>
+              <p className={`bill-hint${splitSum !== total ? ' field-error' : ''}`}>
+                {splitSum === total ? tr('Pago mixto cuadrado.', 'Split payment balanced.') : `${tr('Diferencia', 'Difference')}: ${eur(total - splitSum)}`}
+              </p>
+            </div>
+          )}
+          {(method === 'card' || (method === 'mixed' && splits.cardCents > 0)) && cards.length > 1 && (
             <div className="picks">
               {cards.map((m) => (
                 <button key={m.id} type="button" className={`pick${machine === m.id ? ' on' : ''}`} onClick={() => setMachine(m.id)}>
@@ -822,6 +1020,64 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
             </div>
           )}
         </section>
+        {custDir && (
+          <Modal
+            title={tr('Directorio de clientes', 'Saved customers')}
+            onClose={() => setCustDir(false)}
+            actions={
+              <button className="btn btn-ghost" onClick={() => setCustDir(false)}>
+                {tr('Cerrar', 'Close')}
+              </button>
+            }
+          >
+            <div className="search-sm">
+              <Search size={16} />
+              <input
+                value={custQ}
+                onChange={(e) => {
+                  setCustQ(e.target.value);
+                  loadCustDir(e.target.value);
+                }}
+                placeholder={tr('Buscar por nombre, documento o teléfono', 'Search name, ID or phone')}
+              />
+            </div>
+            <div className="cust-dir-list">
+              {custList.map((c) => (
+                <div key={c.id} className="cust-dir-row">
+                  <div>
+                    <b>{c.name}</b>
+                    <small>{[c.docType, c.nif, c.phone].filter(Boolean).join(' · ') || tr('Sin documento', 'No ID')}</small>
+                  </div>
+                  <div className="row-gap">
+                    <button
+                      type="button"
+                      className="btn btn-primary sm"
+                      onClick={() => {
+                        setCustomer({ name: c.name, docType: c.docType || 'DNI/NIE', nif: c.nif, address: c.address, phone: c.phone, email: c.email });
+                        setCustDir(false);
+                      }}
+                    >
+                      {tr('Usar', 'Use')}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn sm"
+                      onClick={() => {
+                        call('customers.delete', { id: c.id })
+                          .then(() => loadCustDir())
+                          .catch((e) => toast.error(errorText(e)));
+                      }}
+                      aria-label={tr('Eliminar', 'Delete')}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {custList.length === 0 && <p className="muted small">{tr('No hay clientes guardados todavía.', 'No saved customers yet.')}</p>}
+            </div>
+          </Modal>
+        )}
       </div>
 
       <aside className="bill-preview">
@@ -839,7 +1095,7 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
             ]}
           />
         </div>
-        <div className="bill-paper">{format === 'a4' ? <SheetView sheets={sheets} busy={previewing} /> : <Paper lines={ticket} logo={logo} cols={settings.columns} modern={settings.ticketStyle !== 'classic'} />}</div>
+        <div className="bill-paper">{format === 'a4' ? <SheetView sheets={sheets} busy={previewing} /> : <Paper lines={ticket} logo={logo} cols={settings.columns} modern={settings.ticketStyle !== 'classic'} nameFont={settings.ticketFont} />}</div>
       </aside>
 
       <footer className="bill-foot">
@@ -883,6 +1139,8 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
 interface ListProps {
   user: User;
   settings: Settings;
+  logo: Logo | null;
+  partnerBundle: PartnerBundle;
   selId: number | null;
   setSelId: (id: number | null) => void;
   reload: number;
@@ -895,7 +1153,7 @@ interface ListProps {
   onSettings?: (s: Settings) => void;
 }
 
-function BillList({ user, settings, selId, setSelId, reload, onCount, onFix, onNew, onSetupPrinter, made, onSettings }: ListProps) {
+function BillList({ user, settings, logo, partnerBundle, selId, setSelId, reload, onCount, onFix, onNew, onSetupPrinter, made, onSettings }: ListProps) {
   const toast = useToast();
   const [q, setQ] = useState('');
   // a bill just made always shows: a search typed before is cleared
@@ -913,6 +1171,7 @@ function BillList({ user, settings, selId, setSelId, reload, onCount, onFix, onN
   const [busy, setBusy] = useState('');
   const [sharing, setSharing] = useState(false);
   const [voiding, setVoiding] = useState(false);
+  const [refunding, setRefunding] = useState(false);
 
   const load = useCallback(() => {
     call<BillRow[]>('invoices.list', { q: q.trim() })
@@ -1054,6 +1313,9 @@ function BillList({ user, settings, selId, setSelId, reload, onCount, onFix, onN
             />
           )}
         </div>
+        <div className="partner-foot">
+          <PartnerBanner bundle={partnerBundle} variant="footer" screen="invoices" admin={user.role === 'admin'} />
+        </div>
       </section>
 
       <section className="detail-pane">
@@ -1113,6 +1375,12 @@ function BillList({ user, settings, selId, setSelId, reload, onCount, onFix, onN
                   <Share2 size={16} />
                   {tr('Enviar', 'Send')}
                 </button>
+                {!rec.voidedAt && rec.kind === 'sale' && (user.role === 'admin' || settings.staffRefund) && (
+                  <button className="btn" onClick={() => setRefunding(true)} disabled={!!busy}>
+                    <Undo2 size={16} />
+                    {tr('Devolver', 'Return')}
+                  </button>
+                )}
                 {fixable && (
                   <button className="btn" onClick={() => onFix(rec)} disabled={!!busy}>
                     <Pencil size={16} />
@@ -1129,7 +1397,7 @@ function BillList({ user, settings, selId, setSelId, reload, onCount, onFix, onN
             </div>
             <p className="bill-reprint">{tr('Así la recibió el cliente. Si se vuelve a imprimir, sale con «COPIA», como pide la ley.', 'As the customer got it. Printed again, it says "COPIA", as the law asks.')}</p>
             <div className="bill-paper">
-              {format === 'ticket' ? paper && <Paper lines={paper.lines} logo={paper.logo} cols={settings.columns} modern={settings.ticketStyle !== 'classic'} /> : <SheetView sheets={sheets} />}
+              {format === 'ticket' ? paper && <Paper lines={paper.lines} logo={paper.logo} cols={settings.columns} modern={settings.ticketStyle !== 'classic'} nameFont={settings.ticketFont} /> : <SheetView sheets={sheets} />}
             </div>
           </div>
         ) : (
@@ -1138,6 +1406,20 @@ function BillList({ user, settings, selId, setSelId, reload, onCount, onFix, onN
       </section>
 
       {sharing && rec && <ShareDialog ticketId={rec.id} number={rec.number} onClose={() => setSharing(false)} />}
+      {refunding && rec && (
+        <RefundModal
+          ticket={rec}
+          settings={settings}
+          logo={paper?.logo ?? logo}
+          onClose={() => setRefunding(false)}
+          onDone={() => {
+            setRefunding(false);
+            load();
+            open();
+          }}
+          onSetupPrinter={onSetupPrinter}
+        />
+      )}
       {voiding && rec && (
         <VoidBill
           rec={rec}

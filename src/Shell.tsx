@@ -1,24 +1,26 @@
 import { useCallback, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { BadgeCheck, CalendarDays, FileText, FlaskConical, Lock, Maximize2, Minimize2, Package, Settings as SettingsIcon, ShoppingBag, TriangleAlert, Wrench } from 'lucide-react';
+import { BadgeCheck, Boxes, CalendarDays, FileText, FlaskConical, Lock, Maximize2, Minimize2, Package, Settings as SettingsIcon, ShoppingBag, Sparkles, TriangleAlert, Wrench } from 'lucide-react';
 import { call, native } from './api';
 import { Day, type DayView } from './Day';
 import { initials } from './format';
 import { errorText, tr, type Lang } from './i18n';
 import { Invoices } from './Invoices';
 import { LicenseBanner, useLicense } from './License';
+import { PartnerBanner, UpgradeModal } from './PartnerBanner';
 import { Products } from './Products';
 import { Repairs } from './Repairs';
 import { Sale } from './Sale';
 import { SettingsScreen } from './SettingsScreen';
+import { Stock } from './Stock';
 import { useToast } from './toast';
 import type { ItemDraft } from './ItemDialog';
-import type { Logo, Product, Settings, TicketRecord, User, VerifactuStatus } from './types';
+import type { Logo, PartnerBundle, Product, Settings, TicketRecord, User, VerifactuStatus } from './types';
 import { Mark, Modal } from './ui';
 import { UpdateBar, useUpdate } from './Update';
 import { sendError, stuck } from './Verifactu';
 
-type Screen = 'sale' | 'day' | 'invoices' | 'repairs' | 'products' | 'settings';
+type Screen = 'sale' | 'day' | 'invoices' | 'repairs' | 'stock' | 'products' | 'settings';
 export type SettingsTab = 'shop' | 'sale' | 'machines' | 'ticket' | 'printer' | 'bills' | 'repairs' | 'mail' | 'users' | 'lan' | 'data' | 'verifactu';
 
 const VERSION_KEY = 'tiquet.version';
@@ -41,6 +43,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
   const [settings, setSettings] = useState<Settings | null>(null);
   const [logo, setLogo] = useState<Logo | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const [partnerBundle, setPartnerBundle] = useState<PartnerBundle>({ ads: true, adsContact: '', device: '', shopName: '', campaigns: [] });
   const [loadErr, setLoadErr] = useState('');
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [leave, setLeave] = useState<null | (() => void)>(null);
@@ -61,6 +64,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
   const license = useLicense(true);
   const updates = useUpdate(saleBusy, { hold: settingsDirty, auto: !!settings?.autoUpdate, before: keepSession, force: !!license.state?.forceUpdate });
   const [full, setFull] = useState(false);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
   const admin = user.role === 'admin';
 
   const loadProducts = useCallback(() => {
@@ -86,6 +90,29 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
     loadSettings();
     loadLogo();
     loadProducts();
+    let lastRefresh = 0;
+    const applyBundle = (b: PartnerBundle | null) => {
+      if (b && typeof b.ads === 'boolean') setPartnerBundle(b);
+    };
+    const loadCached = () => {
+      call<PartnerBundle>('partners.list').then(applyBundle).catch(() => {});
+    };
+    const refreshLive = () => {
+      const now = Date.now();
+      if (now - lastRefresh < 60_000) return;
+      lastRefresh = now;
+      call<PartnerBundle>('partners.refresh').then(applyBundle).catch(() => {});
+    };
+    loadCached();
+    const first = window.setTimeout(refreshLive, 3_000);
+    const repeat = window.setInterval(refreshLive, 5 * 60_000);
+    const onFocus = () => refreshLive();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(repeat);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [loadSettings, loadLogo, loadProducts]);
 
   // Tiquet updates itself: the first screen after one says so
@@ -115,7 +142,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
         call('session.ping').catch(() => {});
       }
     };
-    const kinds = ['keydown', 'mousedown', 'wheel', 'touchstart', 'pointermove'];
+    const kinds = ['keydown', 'mousedown', 'pointerdown', 'wheel', 'touchstart'];
     kinds.forEach((k) => window.addEventListener(k, seen, true));
     const t = setInterval(() => {
       if (Date.now() - last < lockMin * 60_000) return;
@@ -141,7 +168,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
   }, []);
 
   useEffect(() => {
-    if (!admin && !['sale', 'day', 'repairs', 'invoices'].includes(screen)) setScreen('sale');
+    if (!admin && !['sale', 'day', 'repairs', 'invoices', 'stock'].includes(screen)) setScreen('sale');
   }, [admin, screen]);
 
   // the core opened the window full screen if Ajustes says so; only the
@@ -204,7 +231,8 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
   // USB port renames it), a receipt printer that appears is taken on its own,
   // checked now and every few seconds. Ajustes can change it any time.
   useEffect(() => {
-    const look = () =>
+    const look = () => {
+      if (document.hidden) return;
       call<{ applied: boolean; paper?: boolean; name?: string; columns?: number; replaced?: string | null; settings?: Settings; a4?: string }>('printers.auto')
         .then((r) => {
           // this PC's A4 printer, found by itself
@@ -235,9 +263,17 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
           });
         })
         .catch(() => {});
+    };
+    const onVis = () => {
+      if (!document.hidden) look();
+    };
     look();
-    const t = setInterval(look, 20_000);
-    return () => clearInterval(t);
+    const t = setInterval(look, 45_000);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [admin, toast]);
 
   // installs from before recovery codes existed have none until an admin makes one
@@ -296,12 +332,14 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
   };
   const setupPrinter = admin ? () => go('settings', 'printer') : undefined;
 
-  const nav: { id: Screen; label: string; icon: typeof ShoppingBag }[] = [
+  const lowStockCount = products.filter((p) => p.active && p.stockQty !== null && p.stockQty !== undefined && p.stockQty <= (p.minStock ?? 0)).length;
+  const nav: { id: Screen; label: string; icon: typeof ShoppingBag; badge?: number }[] = [
     { id: 'sale', label: tr('Venta', 'Sale'), icon: ShoppingBag },
     { id: 'day', label: tr('Hoy', 'Today'), icon: CalendarDays },
     { id: 'invoices', label: tr('Facturas', 'Invoices'), icon: FileText },
   ];
   if (settings.showRepairs) nav.push({ id: 'repairs', label: tr('Reparaciones', 'Repairs'), icon: Wrench });
+  nav.push({ id: 'stock', label: 'Stock', icon: Boxes, badge: lowStockCount > 0 ? lowStockCount : undefined });
   if (admin) {
     nav.push({ id: 'products', label: tr('Productos', 'Products'), icon: Package }, { id: 'settings', label: tr('Ajustes', 'Settings'), icon: SettingsIcon });
   }
@@ -315,12 +353,22 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
         <nav className="rail-nav">
           {nav.map((n) => (
             <button key={n.id} className={screen === n.id ? 'on' : ''} onClick={() => go(n.id)} aria-current={screen === n.id ? 'page' : undefined}>
-              <n.icon size={22} />
+              <span className="rail-ico-wrap">
+                <n.icon size={22} />
+                {n.badge !== undefined && <i className="rail-badge">{n.badge}</i>}
+              </span>
               <span>{n.label}</span>
             </button>
           ))}
+          {partnerBundle.ads !== false && (
+            <button type="button" className="rail-upgrade" onClick={() => setUpgradeOpen(true)} title={tr('Quitar anuncios y mejorar plan', 'Remove ads and upgrade')}>
+              <Sparkles size={15} />
+              <span>{tr('Quitar anuncios', 'Remove ads')}</span>
+            </button>
+          )}
         </nav>
         <div className="rail-foot">
+          <PartnerBanner bundle={partnerBundle} variant="rail" screen={screen} admin={admin} />
           {native && settings.fullscreen && (
             <button
               className="rail-tool"
@@ -389,6 +437,8 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
             settings={settings}
             logo={logo}
             products={products}
+            partnerBundle={partnerBundle}
+            onGo={go}
             onSold={loadProducts}
             onSetupPrinter={setupPrinter}
             onBusy={setSaleBusy}
@@ -398,6 +448,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
               user={user}
               settings={settings}
               logo={logo}
+              partnerBundle={partnerBundle}
               request={dayRequest}
               onSetupPrinter={setupPrinter}
               onRepeat={(t: TicketRecord, correct: boolean) => {
@@ -422,6 +473,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
               settings={settings}
               products={products}
               logo={logo}
+              partnerBundle={partnerBundle}
               onSetupPrinter={setupPrinter}
               onSettings={setSettings}
               draftKey={`tiquet.bill.${installId}.${user.id}`}
@@ -434,6 +486,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
               user={user}
               settings={settings}
               logo={logo}
+              partnerBundle={partnerBundle}
               onSetupPrinter={setupPrinter}
               onCharge={(line, number) => {
                 setIncoming((cur) => ({ lines: [line], from: number, n: (cur?.n ?? 0) + 1 }));
@@ -441,7 +494,10 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
               }}
             />
           )}
-          {screen === 'products' && admin && <Products settings={settings} onChanged={loadProducts} />}
+          {screen === 'stock' && (
+            <Stock admin={admin} products={products} partnerBundle={partnerBundle} onChanged={loadProducts} />
+          )}
+          {screen === 'products' && admin && <Products settings={settings} partnerBundle={partnerBundle} onChanged={loadProducts} />}
           {screen === 'settings' && admin && (
             <SettingsScreen
               onRestored={onLogout}
@@ -464,6 +520,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
           )}
         </main>
       </div>
+      {upgradeOpen && <UpgradeModal bundle={partnerBundle} onClose={() => setUpgradeOpen(false)} />}
       {leave && (
         <Modal
           title={tr('Hay cambios sin guardar', 'There are unsaved changes')}

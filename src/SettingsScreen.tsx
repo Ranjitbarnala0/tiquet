@@ -389,6 +389,32 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
                 hint={tr('Junto a Efectivo y Tarjeta. Sin él, Bizum sigue en Más.', 'Beside Cash and Card. Without it, Bizum stays under More.')}
               />
               <Toggle
+                checked={d.payTransfer ?? true}
+                onChange={(v) => set('payTransfer', v)}
+                label={tr('Permitir pago por Transferencia', 'Allow Bank Transfer payments')}
+                hint={tr('Disponible en la ventana de cobro (Más / F12) y en Facturas.', 'Available inside the checkout modal (More / F12) and Invoices.')}
+              />
+              <Toggle
+                checked={d.showStock ?? true}
+                onChange={(v) => set('showStock', v)}
+                label={tr('Mostrar stock en el buscador de Venta', 'Show stock badge in Sale search')}
+                hint={tr('Solo para productos que tengan el control de stock activado.', 'Only for products with stock tracking turned on.')}
+              />
+              <Toggle
+                checked={d.showCounterDesk ?? true}
+                onChange={(v) => set('showCounterDesk', v)}
+                label={tr('Mostrar resumen rápido bajo el tablero de Venta', 'Show quick counter desk below the Sale board')}
+                hint={tr('Bajo stock, reparaciones listas y acceso rápido a devoluciones.', 'Low stock alerts, ready repairs and 1-click returns.')}
+              />
+              <div className="grid2">
+                <Field label={tr('Nombre del impuesto', 'Tax label')} hint={tr('Ej. IVA, IGIC, REBU…', 'e.g. IVA, IGIC, REBU…')}>
+                  <input value={d.taxLabel ?? 'IVA'} onChange={(e) => set('taxLabel', e.target.value)} maxLength={16} />
+                </Field>
+                <Field label={tr('Tipos de impuesto personalizados (%)', 'Custom tax rates (%)')} hint={tr('Separados por comas, admite decimales (ej. 21, 10, 5, 3.78, 0)', 'Comma-separated, supports decimals (e.g. 21, 10, 5, 3.78, 0)')}>
+                  <input value={d.customVatRates ?? '21, 10, 5, 4, 0'} onChange={(e) => set('customVatRates', e.target.value)} maxLength={80} />
+                </Field>
+              </div>
+              <Toggle
                 checked={d.showExpense}
                 onChange={(v) => set('showExpense', v)}
                 label={tr('Botón de Gasto', 'Expense button')}
@@ -412,6 +438,38 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
               </Field>
               <Field label={tr('Totales que se ven abajo', 'Totals shown at the bottom')} hint={tr('Toca para poner o quitar. Sin ninguno, la barra desaparece.', 'Tap to add or remove. With none, the bar goes away.')}>
                 <DayCells value={d.dayCells} onChange={(v) => set('dayCells', v)} />
+              </Field>
+              <Field label={tr('Columnas del tablero de Venta', 'Sale board columns')} hint={tr('Por defecto se muestran todas las activas. Toca para ocultar o fijar columnas.', 'All active columns show by default. Tap to hide or customize.')}>
+                <div className="picks">
+                  {(
+                    [
+                      ['cash', tr('Efectivo', 'Cash')],
+                      ['card', tr('Tarjeta', 'Card')],
+                      ['bizum', 'Bizum'],
+                      ['other', tr('Transf. / Mixto', 'Transf. / Mixed')],
+                      ['recharge', tr('Recargas', 'Recharges')],
+                      ['expense', tr('Gastos', 'Expenses')],
+                    ] as const
+                  ).map(([id, label]) => {
+                    const all = ['cash', 'card', 'bizum', 'other', 'recharge', 'expense'];
+                    const cur = (d.boardColumns ?? '').trim();
+                    const activeSet = !cur ? all : cur === 'none' ? [] : cur.split(',').map((x) => x.trim()).filter(Boolean);
+                    const on = activeSet.includes(id);
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`pick${on ? ' on' : ''}`}
+                        onClick={() => {
+                          const next = on ? activeSet.filter((x) => x !== id) : all.filter((x) => activeSet.includes(x) || x === id);
+                          set('boardColumns', next.length === 0 ? 'none' : next.length === all.length ? '' : next.join(','));
+                        }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
               </Field>
               <Toggle
                 checked={d.splitCardMachines ?? true}
@@ -584,6 +642,32 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
                   ]}
                 />
               </Field>
+              <Field
+                label={tr('Tipografía del nombre del comercio', 'Shop name font')}
+                hint={tr('Cambia cómo se imprime el nombre de tu tienda en la cabecera del ticket moderno y su vista previa.', 'Changes how your shop name prints in the header of modern tickets and preview.')}
+              >
+                <Segmented
+                  value={d.ticketFont ?? 'sans'}
+                  onChange={(v) => set('ticketFont', v)}
+                  options={[
+                    { value: 'sans', label: tr('Moderna', 'Sans') },
+                    { value: 'serif', label: tr('Clásica (Serif)', 'Serif') },
+                    { value: 'display', label: tr('Destacada', 'Display') },
+                    { value: 'mono', label: tr('Técnica', 'Mono') },
+                  ]}
+                />
+              </Field>
+              <Field
+                label={tr('Título por defecto del ticket (opcional)', 'Default ticket title (optional)')}
+                hint={tr('Vacío: «FACTURA SIMPLIFICADA» (con NIF) o «TICKET». Puedes poner «RECIBO», «NOTA», etc.', 'Empty: "FACTURA SIMPLIFICADA" (with NIF) or "TICKET". E.g. "RECIBO", "NOTA".')}
+              >
+                <input value={d.ticketCustomTitle ?? ''} onChange={(e) => set('ticketCustomTitle', e.target.value)} maxLength={40} placeholder={tr('Factura simplificada / Ticket', 'Simplified invoice / Ticket')} />
+              </Field>
+              <div className="grid3">
+                <Toggle checked={d.ticketShowTitle ?? true} onChange={(v) => set('ticketShowTitle', v)} label={tr('Mostrar título', 'Show title')} />
+                <Toggle checked={d.ticketShowItemsCount ?? true} onChange={(v) => set('ticketShowItemsCount', v)} label={tr('Contador artículos', 'Item count')} />
+                <Toggle checked={d.ticketShowPayment ?? true} onChange={(v) => set('ticketShowPayment', v)} label={tr('Desglose de pago', 'Payment block')} />
+              </div>
               <Field label={tr('Pie del ticket', 'Ticket footer')} hint={tr('Agradecimiento, horario, política de cambios…', 'Thank-you note, opening hours, returns policy…')}>
                 <textarea rows={3} value={d.footer} onChange={(e) => set('footer', e.target.value)} />
               </Field>
@@ -842,9 +926,9 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
                     <button className="btn btn-ghost" onClick={loadPrinters} title={tr('Volver a buscar impresoras', 'Look for printers again')} aria-label={tr('Volver a buscar impresoras', 'Look for printers again')}>
                       <RefreshCw size={16} />
                     </button>
-                    <button className="btn" onClick={detect} title={tr('Elegir sola la impresora de tickets', 'Pick the receipt printer automatically')}>
+                    <button className="btn" onClick={detect} title={tr('Detectar y elegir sola la impresora de tickets', 'Detect and select the receipt printer automatically')}>
                       <ScanSearch size={16} />
-                      {tr('Detectar', 'Detect')}
+                      {tr('Auto-detectar ahora', 'Auto-detect now')}
                     </button>
                   </div>
                 </Field>
@@ -1058,6 +1142,77 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
                   label={tr('Casilla de IMEI o nº de serie en cada línea', 'IMEI or serial box on each line')}
                   hint={tr('Para vender teléfonos: sale en la factura junto al artículo. Se puede dejar vacía.', 'For selling phones: it prints next to the item. It can be left empty.')}
                 />
+              </section>
+              <section className="form-section">
+                <h2>{tr('Diseño y tipografía A4', 'A4 design & typography')}</h2>
+                <Field
+                  label={tr('Diseño de hoja A4', 'A4 sheet design')}
+                  hint={tr('Tres diseños limpios de página completa en blanco y negro por defecto (color opcional abajo).', 'Three clean full-page designs in black & white by default (optional color below).')}
+                >
+                  <Segmented
+                    value={d.billTemplate ?? 'executive'}
+                    onChange={(v) => set('billTemplate', v)}
+                    options={[
+                      { value: 'executive', label: tr('Editorial Suizo', 'Swiss Editorial') },
+                      { value: 'minimal', label: tr('Atelier Clásico', 'Classic Atelier') },
+                      { value: 'classic', label: tr('Contemporáneo', 'Contemporary') },
+                    ]}
+                  />
+                </Field>
+                <Field
+                  label={tr('Tipografía de facturas A4', 'A4 invoice font')}
+                  hint={tr('Se aplica al nombre de tu empresa y al diseño en PDF y en la impresora A4.', 'Applied to your company name and layout in both PDF and A4 printing.')}
+                >
+                  <Segmented
+                    value={d.billFont ?? 'sans'}
+                    onChange={(v) => set('billFont', v)}
+                    options={[
+                      { value: 'sans', label: tr('Moderna', 'Sans') },
+                      { value: 'editorial', label: 'Editorial' },
+                      { value: 'serif', label: tr('Clásica (Serif)', 'Serif') },
+                      { value: 'mono', label: tr('Técnica', 'Mono') },
+                    ]}
+                  />
+                </Field>
+                <Field
+                  label={tr('Color de acento (opcional)', 'Accent color (optional)')}
+                  hint={tr('Por defecto negro y blanco editorial. Si quieres color en tu marca, elige un tono.', 'Editorial black & white by default. Pick a tone if you want brand color.')}
+                >
+                  <div className="accent-swatches">
+                    {[
+                      ['#111111', tr('Blanco y negro', 'Black & white')],
+                      ['#334155', tr('Grafito', 'Graphite')],
+                      ['#1e3a8a', tr('Azul noche', 'Midnight navy')],
+                      ['#065f46', tr('Esmeralda', 'Emerald')],
+                      ['#7f1d1d', tr('Burdeos', 'Burgundy')],
+                      ['#9a3412', tr('Terracota', 'Terracotta')],
+                    ].map(([hex, label]) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        className={`accent-swatch${(d.billAccent ?? '#111111').toLowerCase() === hex ? ' on' : ''}`}
+                        style={{ background: hex }}
+                        title={label}
+                        aria-label={label}
+                        onClick={() => set('billAccent', hex)}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      className="accent-picker"
+                      value={/^#[0-9a-f]{6}$/i.test(d.billAccent ?? '') ? d.billAccent : '#111111'}
+                      onChange={(e) => set('billAccent', e.target.value)}
+                      title={tr('Color personalizado', 'Custom color')}
+                      aria-label={tr('Color personalizado', 'Custom color')}
+                    />
+                  </div>
+                </Field>
+                <Field
+                  label={tr('Cuenta bancaria / IBAN en facturas A4 (opcional)', 'Bank account / IBAN on A4 invoices (optional)')}
+                  hint={tr('Aparece junto al total en un recuadro de pago limpio.', 'Shown beside the total inside a clean payment box.')}
+                >
+                  <input value={d.billIban ?? ''} onChange={(e) => set('billIban', e.target.value)} maxLength={120} placeholder="ES00 0000 0000 0000 0000 0000" />
+                </Field>
               </section>
               <section className="form-section">
                 <h2>{tr('Pie de las facturas', 'Invoice footer')}</h2>
@@ -1424,9 +1579,9 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
             <SheetView sheets={sheets} />
           </div>
         ) : tab === 'repairs' ? (
-          <div className="paper-scroll">{resguardo && <Paper lines={resguardo} logo={logo} cols={d.columns} modern={d.ticketStyle !== 'classic'} />}</div>
+          <div className="paper-scroll">{resguardo && <Paper lines={resguardo} logo={logo} cols={d.columns} modern={d.ticketStyle !== 'classic'} nameFont={d.ticketFont} />}</div>
         ) : (
-          <div className="paper-scroll">{preview && <Paper lines={preview} logo={logo} cols={d.columns} modern={d.ticketStyle !== 'classic'} />}</div>
+          <div className="paper-scroll">{preview && <Paper lines={preview} logo={logo} cols={d.columns} modern={d.ticketStyle !== 'classic'} nameFont={d.ticketFont} />}</div>
         )}
       </aside>
     </div>

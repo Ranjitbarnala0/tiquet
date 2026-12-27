@@ -91,6 +91,25 @@ pub fn compute(lines: &[SaleLine]) -> Totals {
     Totals { total_cents: total, item_count: items, vat }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PaymentSplits {
+    pub cash_cents: i64,
+    pub card_cents: i64,
+    pub bizum_cents: i64,
+    pub transfer_cents: i64,
+}
+
+impl PaymentSplits {
+    pub fn total(&self) -> i64 {
+        self.cash_cents + self.card_cents + self.bizum_cents + self.transfer_cents
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.cash_cents == 0 && self.card_cents == 0 && self.bizum_cents == 0 && self.transfer_cents == 0
+    }
+}
+
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PaymentIn {
@@ -100,6 +119,8 @@ pub struct PaymentIn {
     // the machine a card went through, when the shop has more than one
     #[serde(default)]
     pub machine: Option<i64>,
+    #[serde(default)]
+    pub splits: Option<PaymentSplits>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -109,19 +130,35 @@ pub struct Payment {
     pub tendered_cents: i64,
     pub change_cents: i64,
     pub machine: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splits: Option<PaymentSplits>,
 }
 
 fn method(m: &str) -> Result<String> {
     match m {
-        "cash" | "card" | "bizum" => Ok(m.to_string()),
+        "cash" | "card" | "bizum" | "transfer" | "mixed" => Ok(m.to_string()),
         _ => fail("E_INVALID:method"),
     }
 }
 
 pub fn resolve_payment(p: &PaymentIn, total: i64) -> Result<Payment> {
     let m = method(&p.method)?;
+    if m == "mixed" {
+        let Some(sp) = p.splits else {
+            return fail("E_SPLIT_TOTAL");
+        };
+        if sp.cash_cents < 0 || sp.card_cents < 0 || sp.bizum_cents < 0 || sp.transfer_cents < 0 {
+            return fail("E_SPLIT_TOTAL");
+        }
+        if sp.total() != total {
+            return fail("E_SPLIT_TOTAL");
+        }
+        let machine = if sp.card_cents > 0 { p.machine } else { None };
+        return Ok(Payment { method: m, tendered_cents: total, change_cents: 0, machine, splits: Some(sp) });
+    }
     if m != "cash" {
-        return Ok(Payment { method: m, tendered_cents: total, change_cents: 0, machine: p.machine });
+        let machine = if m == "card" { p.machine } else { None };
+        return Ok(Payment { method: m, tendered_cents: total, change_cents: 0, machine, splits: None });
     }
     let tendered = p.tendered_cents.unwrap_or(total);
     if tendered < total || tendered > 100 * MAX_PRICE {
@@ -132,7 +169,7 @@ pub fn resolve_payment(p: &PaymentIn, total: i64) -> Result<Payment> {
     if tendered - total > MAX_CHANGE {
         return fail("E_TENDERED_HIGH");
     }
-    Ok(Payment { method: m, tendered_cents: tendered, change_cents: tendered - total, machine: None })
+    Ok(Payment { method: m, tendered_cents: tendered, change_cents: tendered - total, machine: None, splits: None })
 }
 
 // How much a ticket or a bill says about VAT. The amounts are the same in
@@ -200,6 +237,11 @@ pub struct ShopInfo {
     pub show_email: Option<bool>,
     pub show_website: Option<bool>,
     pub legal_bottom: Option<bool>,
+    pub show_title: Option<bool>,
+    pub show_items_count: Option<bool>,
+    pub show_payment: Option<bool>,
+    pub custom_title: String,
+    pub ticket_font: String,
 }
 
 impl Default for ShopInfo {
@@ -227,6 +269,11 @@ impl Default for ShopInfo {
             show_email: None,
             show_website: None,
             legal_bottom: None,
+            show_title: None,
+            show_items_count: None,
+            show_payment: None,
+            custom_title: String::new(),
+            ticket_font: String::new(),
         }
     }
 }
@@ -300,6 +347,11 @@ impl ShopInfo {
             show_email: Some(s.ticket_email),
             show_website: Some(s.ticket_website),
             legal_bottom: Some(s.ticket_legal_bottom),
+            show_title: Some(s.ticket_show_title),
+            show_items_count: Some(s.ticket_show_items_count),
+            show_payment: Some(s.ticket_show_payment),
+            custom_title: s.ticket_custom_title.clone(),
+            ticket_font: s.ticket_font.clone(),
         }
     }
 }
@@ -323,6 +375,7 @@ impl ShopInfo {
 #[serde(default, rename_all = "camelCase")]
 pub struct Customer {
     pub name: String,
+    pub doc_type: String,
     pub nif: String,
     pub address: String,
     pub phone: String,
@@ -343,16 +396,28 @@ impl Customer {
     }
 
     pub fn cleaned(&self) -> Customer {
+        let doc_type: String = self.doc_type.trim().chars().take(24).collect();
+        let nif = if self.nif.trim().is_empty() {
+            String::new()
+        } else if doc_type.is_empty() || doc_type.eq_ignore_ascii_case("DNI/NIE") || doc_type.eq_ignore_ascii_case("NIF") || doc_type.eq_ignore_ascii_case("CIF") {
+            let norm = crate::nif::normalize(&self.nif);
+            if crate::nif::customer(&norm) { norm } else { crate::nif::free_doc(&self.nif) }
+        } else {
+            crate::nif::free_doc(&self.nif)
+        };
         Customer {
             name: self.name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect(),
-            nif: if self.nif.trim().is_empty() { String::new() } else { crate::nif::normalize(&self.nif) },
+            doc_type,
+            nif,
             address: self.address.trim().chars().take(300).collect(),
             phone: self.phone.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(30).collect(),
             email: self.email.trim().chars().take(120).collect(),
         }
     }
 
-    fn checked_for(&self, require_fiscal: bool) -> Result<Option<Customer>> {
+    // Free any-country IDs are accepted everywhere except VERI*FACTU production
+    // fiscal invoices, where the AEAT enforces strict Spanish/EU tax IDs.
+    fn checked_for(&self, require_fiscal: bool, strict_aeat: bool) -> Result<Option<Customer>> {
         let c = self.cleaned();
         if c.is_empty() && !require_fiscal {
             return Ok(None);
@@ -360,11 +425,98 @@ impl Customer {
         if require_fiscal && c.name.is_empty() {
             return fail("E_INVALID:customerName");
         }
-        if (!c.nif.is_empty() || require_fiscal) && !crate::nif::customer(&c.nif) {
+        if strict_aeat && require_fiscal && !crate::nif::customer(&c.nif) {
+            return fail("E_INVALID:customerNif");
+        }
+        if require_fiscal && c.nif.is_empty() {
             return fail("E_INVALID:customerNif");
         }
         Ok(Some(c))
     }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomerRow {
+    pub id: i64,
+    pub name: String,
+    pub doc_type: String,
+    pub nif: String,
+    pub address: String,
+    pub phone: String,
+    pub email: String,
+    pub notes: String,
+    pub updated_at: String,
+}
+
+pub fn customers_list(conn: &Connection, q: &str) -> Result<Vec<CustomerRow>> {
+    let words: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let mut stmt = conn.prepare(
+        "SELECT id, name, doc_type, nif, address, phone, email, notes, updated_at
+         FROM customers ORDER BY name COLLATE NOCASE, id DESC LIMIT 500",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(CustomerRow {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            doc_type: r.get(2)?,
+            nif: r.get(3)?,
+            address: r.get(4)?,
+            phone: r.get(5)?,
+            email: r.get(6)?,
+            notes: r.get(7)?,
+            updated_at: r.get(8)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        let r = r?;
+        let hay = format!("{} {} {} {} {}", r.name, r.nif, r.phone, r.email, r.notes).to_lowercase();
+        if words.iter().all(|w| hay.contains(w.as_str())) {
+            out.push(r);
+        }
+    }
+    Ok(out)
+}
+
+pub fn customer_save(conn: &Connection, mut c: CustomerRow) -> Result<CustomerRow> {
+    c.name = c.name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+    if c.name.is_empty() {
+        return fail("E_INVALID:customerName");
+    }
+    c.doc_type = c.doc_type.trim().chars().take(24).collect();
+    c.nif = crate::nif::free_doc(&c.nif);
+    c.address = c.address.trim().chars().take(300).collect();
+    c.phone = c.phone.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(30).collect();
+    c.email = c.email.trim().chars().take(120).collect();
+    c.notes = c.notes.trim().chars().take(400).collect();
+    let ts = now();
+    if c.id <= 0 {
+        conn.execute(
+            "INSERT INTO customers (name, doc_type, nif, address, phone, email, notes, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![c.name, c.doc_type, c.nif, c.address, c.phone, c.email, c.notes, ts],
+        )?;
+        c.id = conn.last_insert_rowid();
+    } else {
+        let n = conn.execute(
+            "UPDATE customers SET name = ?1, doc_type = ?2, nif = ?3, address = ?4, phone = ?5, email = ?6, notes = ?7, updated_at = ?8 WHERE id = ?9",
+            params![c.name, c.doc_type, c.nif, c.address, c.phone, c.email, c.notes, ts, c.id],
+        )?;
+        if n == 0 {
+            return fail("E_NOT_FOUND");
+        }
+    }
+    c.updated_at = ts;
+    Ok(c)
+}
+
+pub fn customer_delete(conn: &Connection, id: i64) -> Result<()> {
+    let n = conn.execute("DELETE FROM customers WHERE id = ?1", [id])?;
+    if n == 0 {
+        return fail("E_NOT_FOUND");
+    }
+    Ok(())
 }
 
 // the letters between the prefix and the year: P practice, F full invoice,
@@ -491,6 +643,13 @@ pub struct TicketRecord {
     pub replaced_by: Option<String>,
     // free words printed on a bill
     pub note: Option<String>,
+    // customizable document header & tax labels (empty = standard defaults)
+    #[serde(default)]
+    pub doc_title: String,
+    #[serde(default)]
+    pub tax_label: String,
+    #[serde(default)]
+    pub tax_note: String,
 }
 
 impl TicketRecord {
@@ -549,6 +708,10 @@ pub struct RefundLine {
     pub qty: i64,
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RefundIn {
@@ -559,6 +722,10 @@ pub struct RefundIn {
     pub reason: String,
     #[serde(default)]
     pub clock_ok: bool,
+    #[serde(default = "yes")]
+    pub restock: bool,
+    #[serde(default)]
+    pub client_id: Option<String>,
 }
 
 #[derive(Deserialize, Default, Debug, Clone)]
@@ -583,6 +750,13 @@ pub struct SaleOpts {
     pub show_vat: Option<bool>,
     // free words printed on the bill
     pub note: Option<String>,
+    // optional overrides for free billing when VERI*FACTU is off
+    pub custom_number: Option<String>,
+    pub custom_at: Option<String>,
+    pub doc_title: Option<String>,
+    pub tax_label: Option<String>,
+    pub tax_note: Option<String>,
+    pub vat_view: Option<VatView>,
     // the corrected ticket may be from another day: only the owner, and only
     // while VERI*FACTU is off; never taken from the request
     #[serde(skip)]
@@ -766,6 +940,10 @@ struct NewTicket<'a> {
     // None: an invoice with a customer shows its VAT, a receipt follows Ajustes
     vat: Option<VatView>,
     note: Option<&'a str>,
+    custom_number: Option<&'a str>,
+    doc_title: &'a str,
+    tax_label: &'a str,
+    tax_note: &'a str,
 }
 
 // The ticket row goes in open (sealed = 0); its lines and VAT rows follow and
@@ -785,17 +963,38 @@ fn insert(tx: &Connection, user: &SessionUser, s: &Settings, t: &NewTicket) -> R
     if !t.training && t.at.is_none() {
         check_clock(tx, &issued_at, t.clock_ok)?;
     }
-    let tag = series_tag(t.kind, fiscal, t.training);
-    let (series, seq, number) = next_number(tx, &s.ticket_prefix, &tag, &issued_at)?;
+    let (series, seq, number) = if let Some(cn) = t.custom_number.filter(|n| !n.trim().is_empty()) {
+        let taken: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tickets WHERE number = ?1)", [cn], |r| r.get(0))?;
+        if taken {
+            return fail("E_NUMBER_TAKEN");
+        }
+        let next_seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM tickets WHERE series = 'CUSTOM'", [], |r| r.get(0))?;
+        ("CUSTOM".to_string(), next_seq, cn.to_string())
+    } else {
+        let tag = series_tag(t.kind, fiscal, t.training);
+        next_number(tx, &s.ticket_prefix, &tag, &issued_at)?
+    };
     let (totals, payment) = (t.totals, t.payment);
     let c = t.customer;
-    let machine = s.paid_on(&payment.method, payment.machine);
+    let machine = if payment.method == "mixed" && payment.splits.is_some_and(|sp| sp.card_cents > 0) {
+        s.paid_on("card", payment.machine)
+    } else {
+        s.paid_on(&payment.method, payment.machine)
+    };
+    let machine_base = if payment.method == "mixed" {
+        payment.splits.map_or(0, |sp| sp.card_cents)
+    } else {
+        totals.total_cents
+    };
+    let sp = payment.splits.unwrap_or_default();
     tx.execute(
         "INSERT INTO tickets (number, series, seq, issued_at, user_id, user_name, total_cents, item_count,
                               payment_method, tendered_cents, change_cents, shop, kind, refund_of, refund_reason,
                               client_id, sealed, customer_name, customer_nif, customer_address, customer_phone, customer_email, training,
-                              machine_id, machine_cost_cents, bill, replaces, note)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                              machine_id, machine_cost_cents, bill, replaces, note,
+                              doc_title, tax_label, tax_note, customer_doc_type,
+                              split_cash_cents, split_card_cents, split_bizum_cents, split_transfer_cents)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)",
         params![
             number,
             series,
@@ -820,10 +1019,18 @@ fn insert(tx: &Connection, user: &SessionUser, s: &Settings, t: &NewTicket) -> R
             c.map(|c| c.email.as_str()),
             t.training,
             machine.map(|m| m.id),
-            machine.map_or(0, |m| m.sale_cost(totals.total_cents)),
+            machine.map_or(0, |m| m.sale_cost(machine_base)),
             t.bill,
             t.replaces,
             t.note,
+            t.doc_title,
+            t.tax_label,
+            t.tax_note,
+            c.map(|c| c.doc_type.as_str()).unwrap_or(""),
+            sp.cash_cents,
+            sp.card_cents,
+            sp.bizum_cents,
+            sp.transfer_cents,
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -844,6 +1051,9 @@ fn insert(tx: &Connection, user: &SessionUser, s: &Settings, t: &NewTicket) -> R
                 "UPDATE products SET sold_qty = MAX(0, sold_qty + ?1) WHERE id = ?2",
                 params![l.qty, pid],
             )?;
+            if t.kind == "sale" {
+                crate::products::record_ticket_stock(tx, pid, -l.qty, &user.name, "sale", id)?;
+            }
         }
     }
     tx.execute("UPDATE tickets SET sealed = 1 WHERE id = ?1", [id])?;
@@ -875,10 +1085,14 @@ pub struct Checked {
     customer: Option<Customer>,
     bill: bool,
     replaces: Option<i64>,
-    // a correction issued as of the sale it corrects; None is now
+    // a correction issued as of the sale it corrects, or a custom date when VERI*FACTU is off
     at: Option<String>,
     vat: Option<VatView>,
     note: Option<String>,
+    custom_number: Option<String>,
+    doc_title: String,
+    tax_label: String,
+    tax_note: String,
 }
 
 // free text keeps its line breaks, not its runs of blank space: at most 6
@@ -889,11 +1103,36 @@ pub fn note_of(s: Option<&str>) -> Option<String> {
     Some(text.trim().to_string()).filter(|t| !t.is_empty())
 }
 
+pub fn clean_custom_number(s: Option<&str>) -> Option<String> {
+    let cleaned: String = s.unwrap_or_default().trim().chars().filter(|c| !c.is_control()).take(40).collect();
+    Some(cleaned.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+pub fn clean_custom_at(s: Option<&str>) -> Result<Option<String>> {
+    let raw = s.unwrap_or_default().trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let normalized = raw.replace(' ', "T");
+    let with_sec = if normalized.len() == 16 { format!("{normalized}:00") } else { normalized };
+    if parse_ts(&with_sec).is_none() {
+        return fail("E_INVALID:date");
+    }
+    Ok(Some(with_sec))
+}
+
 pub fn check(s: &Settings, lines: Vec<SaleLine>, pay: &PaymentIn, opts: &SaleOpts) -> Result<Checked> {
     let lines = validate(lines)?;
+    let vf_on = verifactu::Env::of(s).is_some() && !s.training;
+    let vf_prod = s.verifactu == "prod" && !s.training;
+    let custom_number = clean_custom_number(opts.custom_number.as_deref());
+    let custom_at = clean_custom_at(opts.custom_at.as_deref())?;
+    if vf_on && (custom_number.is_some() || custom_at.is_some()) {
+        return fail("E_VERIFACTU_LOCKED");
+    }
     // the AEAT refuses any other rate, and a refused record means an invoice
     // that has to be issued again
-    if verifactu::Env::of(s).is_some() && !s.training && lines.iter().any(|l| !verifactu::rate_allowed(l.vat_bp)) {
+    if vf_on && lines.iter().any(|l| !verifactu::rate_allowed(l.vat_bp)) {
         return fail("E_VAT_AEAT");
     }
     let totals = compute(&lines);
@@ -902,7 +1141,7 @@ pub fn check(s: &Settings, lines: Vec<SaleLine>, pay: &PaymentIn, opts: &SaleOpt
     }
     let over_retail = totals.total_cents > SIMPLIFIED_LIMIT;
     let over_service = totals.total_cents > SERVICE_LIMIT && lines.iter().any(|l| l.repair_id.is_some());
-    let customer = opts.customer.as_ref().map(|c| c.checked_for(over_retail || over_service)).transpose()?.flatten();
+    let customer = opts.customer.as_ref().map(|c| c.checked_for(over_retail || over_service, vf_prod)).transpose()?.flatten();
     let fiscal = customer.as_ref().is_some_and(Customer::is_fiscal);
     let is_bill = opts.bill || fiscal;
     // a full fiscal invoice made out to a customer names the issuer's NIF
@@ -916,15 +1155,18 @@ pub fn check(s: &Settings, lines: Vec<SaleLine>, pay: &PaymentIn, opts: &SaleOpt
         return fail("E_OVER_LIMIT_SERVICE");
     }
     let payment = resolve_payment(pay, totals.total_cents)?;
-    let (vat, note) = (opts.show_vat.map(VatView::bill), note_of(opts.note.as_deref()));
-    Ok(Checked { lines, totals, payment, customer, bill: opts.bill, replaces: opts.replaces, at: None, vat, note })
+    let (vat, note) = (opts.vat_view.or_else(|| opts.show_vat.map(VatView::bill)), note_of(opts.note.as_deref()));
+    let doc_title: String = opts.doc_title.as_deref().unwrap_or_default().trim().chars().take(48).collect();
+    let tax_label: String = opts.tax_label.as_deref().unwrap_or_default().trim().chars().take(16).collect();
+    let tax_note: String = opts.tax_note.as_deref().unwrap_or_default().trim().chars().take(200).collect();
+    Ok(Checked { lines, totals, payment, customer, bill: opts.bill, replaces: opts.replaces, at: custom_at, vat, note, custom_number, doc_title, tax_label, tax_note })
 }
 
 // Writes a checked sale. The caller holds an IMMEDIATE transaction, which
 // takes the write lock before MAX(seq) is read, so two instances can never
 // hand out the same number.
 pub fn write_sale(tx: &Connection, user: &SessionUser, s: &Settings, c: Checked, sale_id: Option<&str>, clock_ok: bool) -> Result<i64> {
-    let Checked { mut lines, totals, payment, customer, bill, replaces, at, vat, note } = c;
+    let Checked { mut lines, totals, payment, customer, bill, replaces, at, vat, note, custom_number, doc_title, tax_label, tax_note } = c;
     // a cart can outlive its products (restored backup, another database);
     // such lines are sold as free items rather than failing the sale. Known
     // ones note the catalogue price, so a price changed at the till shows.
@@ -955,6 +1197,10 @@ pub fn write_sale(tx: &Connection, user: &SessionUser, s: &Settings, c: Checked,
         at: at.as_deref(),
         vat,
         note: note.as_deref(),
+        custom_number: custom_number.as_deref(),
+        doc_title: &doc_title,
+        tax_label: &tax_label,
+        tax_note: &tax_note,
     };
     insert(tx, user, s, &t)
 }
@@ -1001,7 +1247,9 @@ pub fn sell(
     if let Some(old) = opts.replaces {
         fixable(&tx, old, s)?;
     }
-    c.at = correction_time(&tx, s, opts.replaces)?;
+    if c.at.is_none() {
+        c.at = correction_time(&tx, s, opts.replaces)?;
+    }
     let id = write_sale(&tx, user, s, c, sale_id, opts.clock_ok)?;
     if delivers {
         repairs::delivered(&tx, id, &user.name)?;
@@ -1121,14 +1369,19 @@ pub fn plan_refund(conn: &Connection, a: &RefundIn) -> Result<RefundPlan> {
     }
     // a card goes back through the machine that charged it
     let machine = original.payment.machine.filter(|_| a.method == "card");
-    let payment = Payment { method: method(&a.method)?, tendered_cents: totals.total_cents, change_cents: 0, machine };
+    let payment = Payment { method: method(&a.method)?, tendered_cents: totals.total_cents, change_cents: 0, machine, splits: None };
     let reason = a.reason.trim().chars().take(200).collect();
     Ok(RefundPlan { original, lines, totals, payment, reason })
 }
 
 pub fn refund(conn: &mut Connection, user: &SessionUser, s: &Settings, a: &RefundIn) -> Result<TicketRecord> {
+    let cid = a.client_id.as_deref().map(str::trim).filter(|x| !x.is_empty());
     // planned inside the write lock: two cashiers cannot return the same unit
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(existing) = cid.map(|x| by_sale_id(&tx, x)).transpose()?.flatten() {
+        drop(tx);
+        return load(conn, existing);
+    }
     let plan = plan_refund(&tx, a)?;
     // practice and real money never mix
     if plan.original.training != s.training {
@@ -1142,7 +1395,7 @@ pub fn refund(conn: &mut Connection, user: &SessionUser, s: &Settings, a: &Refun
         payment: &plan.payment,
         refund_of: Some(plan.original.id),
         reason: (!plan.reason.is_empty()).then_some(plan.reason.as_str()),
-        client_id: None,
+        client_id: cid,
         clock_ok: a.clock_ok,
         customer: plan.original.customer.as_ref(),
         training: plan.original.training,
@@ -1153,8 +1406,19 @@ pub fn refund(conn: &mut Connection, user: &SessionUser, s: &Settings, a: &Refun
         // preview says the same)
         vat: Some(plan.original.shop.vat_view(plan.original.customer.as_ref().is_some_and(Customer::is_fiscal), s.show_vat)),
         note: None,
+        custom_number: None,
+        doc_title: &plan.original.doc_title,
+        tax_label: &plan.original.tax_label,
+        tax_note: "",
     };
     let id = insert(&tx, user, s, &t)?;
+    if a.restock && !plan.original.training {
+        for (l, _) in &plan.lines {
+            if let Some(pid) = l.product_id {
+                crate::products::record_ticket_stock(&tx, pid, -l.qty, &user.name, "refund", id)?;
+            }
+        }
+    }
     tx.commit()?;
     load(conn, id)
 }
@@ -1177,10 +1441,20 @@ pub fn load(conn: &Connection, id: i64) -> Result<TicketRecord> {
                     customer_name, customer_nif, customer_address, training, machine_id, bill,
                     (SELECT o.number FROM tickets o WHERE o.id = tickets.replaces),
                     (SELECT n.number FROM tickets n WHERE n.replaces = tickets.id ORDER BY n.id DESC LIMIT 1),
-                    note, customer_phone, customer_email
+                    note, customer_phone, customer_email,
+                    doc_title, tax_label, tax_note, customer_doc_type,
+                    split_cash_cents, split_card_cents, split_bizum_cents, split_transfer_cents
              FROM tickets WHERE id = ?1",
             [id],
             |r| {
+                let pm: String = r.get(6)?;
+                let sp = PaymentSplits {
+                    cash_cents: r.get(31)?,
+                    card_cents: r.get(32)?,
+                    bizum_cents: r.get(33)?,
+                    transfer_cents: r.get(34)?,
+                };
+                let splits = if pm == "mixed" && !sp.is_zero() { Some(sp) } else { None };
                 Ok((
                     TicketRecord {
                         id: r.get(0)?,
@@ -1189,7 +1463,7 @@ pub fn load(conn: &Connection, id: i64) -> Result<TicketRecord> {
                         user_name: r.get(3)?,
                         total_cents: r.get(4)?,
                         item_count: r.get(5)?,
-                        payment: Payment { method: r.get(6)?, tendered_cents: r.get(7)?, change_cents: r.get(8)?, machine: r.get(20)? },
+                        payment: Payment { method: pm, tendered_cents: r.get(7)?, change_cents: r.get(8)?, machine: r.get(20)?, splits },
                         voided_at: r.get(9)?,
                         voided_by: r.get(10)?,
                         void_reason: r.get(11)?,
@@ -1204,6 +1478,7 @@ pub fn load(conn: &Connection, id: i64) -> Result<TicketRecord> {
                         payment_changes: Vec::new(),
                         customer: r.get::<_, Option<String>>(16)?.map(|name| Customer {
                             name,
+                            doc_type: r.get::<_, String>(30).unwrap_or_default(),
                             nif: r.get::<_, Option<String>>(17).ok().flatten().unwrap_or_default(),
                             address: r.get::<_, Option<String>>(18).ok().flatten().unwrap_or_default(),
                             phone: r.get::<_, Option<String>>(25).ok().flatten().unwrap_or_default(),
@@ -1216,6 +1491,9 @@ pub fn load(conn: &Connection, id: i64) -> Result<TicketRecord> {
                         replaces: r.get(22)?,
                         replaced_by: r.get(23)?,
                         note: r.get(24)?,
+                        doc_title: r.get(27)?,
+                        tax_label: r.get(28)?,
+                        tax_note: r.get(29)?,
                     },
                     r.get::<_, Option<i64>>(14)?,
                 ))
@@ -1292,6 +1570,7 @@ pub struct InvoiceQuery {
 #[serde(rename_all = "camelCase")]
 pub struct KnownCustomer {
     pub name: String,
+    pub doc_type: String,
     pub nif: String,
     pub address: String,
     pub phone: String,
@@ -1299,24 +1578,38 @@ pub struct KnownCustomer {
     pub last: String,
 }
 
-// The customers of earlier invoices that fit what is typed (name, NIF or phone),
-// the most recent first, each once.
+// Saved directory customers merged with customers of earlier invoices, most
+// recent first, each once.
 pub fn customers(conn: &Connection, q: &str) -> Result<Vec<KnownCustomer>> {
     let words: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for c in customers_list(conn, q)? {
+        let key = format!("{}|{}", c.nif.to_uppercase(), c.name.to_lowercase());
+        seen.insert(key);
+        out.push(KnownCustomer { name: c.name, doc_type: c.doc_type, nif: c.nif, address: c.address, phone: c.phone, email: c.email, last: c.updated_at });
+        if out.len() == 12 {
+            return Ok(out);
+        }
+    }
     let mut stmt = conn.prepare(
-        "SELECT COALESCE(customer_name, ''), COALESCE(customer_nif, ''), COALESCE(customer_address, ''),
+        "SELECT COALESCE(customer_name, ''), COALESCE(customer_doc_type, ''), COALESCE(customer_nif, ''), COALESCE(customer_address, ''),
                 COALESCE(customer_phone, ''), COALESCE(customer_email, ''), MAX(issued_at)
          FROM tickets WHERE (COALESCE(customer_name, '') <> '' OR COALESCE(customer_nif, '') <> '' OR COALESCE(customer_phone, '') <> '') AND training = 0
          GROUP BY UPPER(COALESCE(customer_nif, '')), COALESCE(customer_name, ''), COALESCE(customer_phone, '') ORDER BY MAX(issued_at) DESC LIMIT 500",
     )?;
     let rows = stmt.query_map([], |r| {
-        Ok(KnownCustomer { name: r.get(0)?, nif: r.get(1)?, address: r.get(2)?, phone: r.get(3)?, email: r.get(4)?, last: r.get(5)? })
+        Ok(KnownCustomer { name: r.get(0)?, doc_type: r.get(1)?, nif: r.get(2)?, address: r.get(3)?, phone: r.get(4)?, email: r.get(5)?, last: r.get(6)? })
     })?;
-    let mut out = Vec::new();
     for c in rows {
         let c = c?;
+        let key = format!("{}|{}", c.nif.to_uppercase(), c.name.to_lowercase());
+        if seen.contains(&key) {
+            continue;
+        }
         let hay = format!("{} {} {} {}", c.name, c.nif, c.phone, c.email).to_lowercase();
         if words.iter().all(|w| hay.contains(w.as_str())) {
+            seen.insert(key);
             out.push(c);
             if out.len() == 12 {
                 break;
@@ -1543,6 +1836,17 @@ fn void_in(tx: &Connection, id: i64, by: &str, reason: &str, any_day: bool) -> R
     verifactu::anulacion(tx, id, &settings::load(tx)?, &Local::now())?;
     // a phone this ticket handed back is waiting in the shop again
     repairs::undelivered(tx, id, by)?;
+    let training: bool = tx.query_row("SELECT training FROM tickets WHERE id = ?1", [id], |r| r.get(0))?;
+    if !training {
+        let mut stmt = tx.prepare("SELECT product_id, qty FROM ticket_lines WHERE ticket_id = ?1 AND product_id IS NOT NULL")?;
+        let back: Vec<(i64, i64)> = stmt
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        for (pid, qty) in back {
+            crate::products::record_ticket_stock(tx, pid, qty, by, "void", id)?;
+        }
+    }
     tx.execute(
         "UPDATE products SET sold_qty = MAX(0, sold_qty - (
              SELECT COALESCE(SUM(qty), 0) FROM ticket_lines WHERE ticket_id = ?1 AND product_id = products.id))
@@ -1605,7 +1909,7 @@ mod tests {
     }
 
     fn cash(t: Option<i64>) -> PaymentIn {
-        PaymentIn { method: "cash".into(), tendered_cents: t, machine: None }
+        PaymentIn { method: "cash".into(), tendered_cents: t, machine: None, splits: None }
     }
 
     fn back(id: i64, lines: &[(i64, i64)]) -> RefundIn {
@@ -1615,6 +1919,8 @@ mod tests {
             method: "cash".into(),
             reason: "devuelve".into(),
             clock_ok: false,
+            restock: true,
+            client_id: None,
         }
     }
 
@@ -1840,7 +2146,7 @@ mod tests {
         assert_eq!(err(vec![line("  ", 1, 500)], cash(None)), "E_INVALID:name");
         assert_eq!(err(vec![line("x", 1, -500)], cash(None)), "E_NEGATIVE");
         assert_eq!(err(vec![line("x", 1, MAX_PRICE + 1)], cash(None)), "E_INVALID:price");
-        assert_eq!(err(vec![line("x", 1, 500)], PaymentIn { method: "gold".into(), tendered_cents: None, machine: None }), "E_INVALID:method");
+        assert_eq!(err(vec![line("x", 1, 500)], PaymentIn { method: "gold".into(), tendered_cents: None, machine: None, splits: None }), "E_INVALID:method");
         assert_eq!(err(vec![line("x", 1, 0)], cash(None)), "E_ZERO_PRICE");
         // an EAN typed into the cash field as euros
         assert_eq!(err(vec![line("x", 1, 500)], cash(Some(4_006_381))), "E_TENDERED_HIGH");
@@ -1872,7 +2178,7 @@ mod tests {
     fn product_sales_counted_and_unwound_on_void() {
         let (mut conn, user, s) = setup();
         let l = SaleLine { product_id: Some(1), ..line("Cable", 3, 690) };
-        let t = finalize(&mut conn, &user, &s, vec![l], &PaymentIn { method: "card".into(), tendered_cents: None, machine: None }).unwrap();
+        let t = finalize(&mut conn, &user, &s, vec![l], &PaymentIn { method: "card".into(), tendered_cents: None, machine: None, splits: None }).unwrap();
         let sold = |c: &Connection| c.query_row("SELECT sold_qty FROM products WHERE id = 1", [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(sold(&conn), 3);
         void(&mut conn, t.id, "Ana", "error").unwrap();
@@ -2016,12 +2322,20 @@ mod tests {
         let year = now()[..4].to_string();
         let big = vec![line("Portátil", 1, 350_000)];
         assert_eq!(finalize(&mut conn, &user, &s, big.clone(), &cash(None)).unwrap_err().0, "E_OVER_LIMIT");
+        // Free any-country doc IDs are accepted when VERI*FACTU is off
+        let foreign = SaleOpts { customer: Some(Customer { name: "Acme Global".into(), doc_type: "Pasaporte".into(), nif: "AB-994021-IND".into(), ..Customer::default() }), ..SaleOpts::default() };
+        let (tf, _) = sell(&mut conn, &user, &s, big.clone(), &cash(None), &foreign).unwrap();
+        assert_eq!(tf.number, format!("TF{year}-000001"));
+        assert_eq!(tf.customer.as_ref().unwrap().doc_type, "Pasaporte");
+        assert_eq!(tf.customer.as_ref().unwrap().nif, "AB-994021-IND");
+        // Strict Spanish/EU NIF is enforced on VERI*FACTU production invoices
+        let vf_prod = Settings { verifactu: "prod".into(), ..s.clone() };
         let bad = SaleOpts { customer: Some(Customer { name: "Acme SL".into(), nif: "B12345678".into(), ..Customer::default() }), ..SaleOpts::default() };
-        assert_eq!(sell(&mut conn, &user, &s, big.clone(), &cash(None), &bad).unwrap_err().0, "E_INVALID:customerNif");
+        assert_eq!(sell(&mut conn, &user, &vf_prod, big.clone(), &cash(None), &bad).unwrap_err().0, "E_INVALID:customerNif");
         let acme = Customer { name: "  Acme   SL ".into(), nif: "b-12345674".into(), address: "Calle 1, Girona".into(), ..Customer::default() };
         let opts = SaleOpts { customer: Some(acme), ..SaleOpts::default() };
         let (t, _) = sell(&mut conn, &user, &s, big, &cash(None), &opts).unwrap();
-        assert_eq!(t.number, format!("TF{year}-000001"));
+        assert_eq!(t.number, format!("TF{year}-000002"));
         let c = t.customer.as_ref().unwrap();
         assert_eq!((c.name.as_str(), c.nif.as_str()), ("Acme SL", "B12345674"));
         // its return is a full rectifying invoice, made out to the same customer
@@ -2057,5 +2371,139 @@ mod tests {
         void(&mut conn, sale.id, "Ana", "error").unwrap();
         let r = back(sale.id, &[(sale.lines[0].id.unwrap(), 1)]);
         assert_eq!(refund(&mut conn, &user, &s, &r).unwrap_err().0, "E_REFUND_INVALID");
+    }
+
+    #[test]
+    fn v115_custom_billing_decimal_vat_and_verifactu_lock() {
+        let (mut conn, user, s) = setup();
+        let opts = SaleOpts {
+            custom_number: Some("PRE-2026-099".into()),
+            custom_at: Some("2026-05-10T14:30:00".into()),
+            doc_title: Some("Presupuesto".into()),
+            tax_label: Some("IGIC".into()),
+            tax_note: Some("REBU incluido".into()),
+            ..SaleOpts::default()
+        };
+        let custom_line = SaleLine { name: "Pieza especial".into(), qty: 1, unit_cents: 10_000, vat_bp: 378, ..SaleLine::default() };
+        let (t, _) = sell(&mut conn, &user, &s, vec![custom_line], &cash(None), &opts).unwrap();
+        assert_eq!(t.number, "PRE-2026-099");
+        assert_eq!(t.issued_at, "2026-05-10T14:30:00");
+        assert_eq!(t.doc_title, "Presupuesto");
+        assert_eq!(t.tax_label, "IGIC");
+        assert_eq!(t.tax_note, "REBU incluido");
+        assert_eq!(t.vat[0].vat_bp, 378);
+        // Duplicate custom number is refused
+        assert_eq!(sell(&mut conn, &user, &s, vec![line("Otra", 1, 100)], &cash(None), &opts).unwrap_err().0, "E_NUMBER_TAKEN");
+        // Custom number/date locked while VERI*FACTU is active
+        let vf = Settings { verifactu: "test".into(), ..s.clone() };
+        assert_eq!(sell(&mut conn, &user, &vf, vec![line("Otra", 1, 100)], &cash(None), &opts).unwrap_err().0, "E_VERIFACTU_LOCKED");
+        // Both thermal (58/80mm) and A4 layouts render custom header & tax label cleanly
+        for cols in [32u32, 48] {
+            let st = Settings { columns: cols, ..s.clone() };
+            let txt = crate::layout::plain(&crate::layout::record(&t, &st, false, false), cols as usize);
+            assert!(txt.contains("PRESUPUESTO"), "{cols}: {txt}");
+            assert!(txt.contains("REBU incluido"), "{cols}: {txt}");
+            assert!(txt.contains("3,78%"), "{cols}: {txt}");
+        }
+        let sheets = crate::invoice::invoice(&t, None, &crate::invoice::InvoiceOpts::of(&s, false));
+        let has_pres = sheets[0].items.iter().any(|m| matches!(m, crate::invoice::Mark::Text { text, .. } if text.contains("PRESUPUESTO")));
+        let has_note = sheets[0].items.iter().any(|m| matches!(m, crate::invoice::Mark::Text { text, .. } if text.contains("REBU incluido")));
+        assert!(has_pres && has_note);
+    }
+
+    #[test]
+    fn v115_stock_tracking_restock_void_and_idempotency() {
+        let (mut conn, user, s) = setup();
+        let tracked = crate::products::save(&conn, crate::products::Product {
+            id: 0,
+            name: "Funda Silicone".into(),
+            price_cents: 1000,
+            vat_bp: 2100,
+            barcode: String::new(),
+            favorite: false,
+            active: true,
+            sold_qty: 0,
+            stock_qty: Some(5),
+            min_stock: 3,
+            cost_cents: 400,
+            category: "Fundas".into(),
+            unit: "ud".into(),
+        }).unwrap();
+        // Sale deducts 3 units (5 -> 2, now low stock <= 3)
+        let sale = finalize(&mut conn, &user, &s, vec![SaleLine { product_id: Some(tracked.id), name: tracked.name.clone(), qty: 3, unit_cents: 1000, vat_bp: 2100, ..SaleLine::default() }], &cash(None)).unwrap();
+        assert_eq!(crate::products::get(&conn, tracked.id).unwrap().stock_qty, Some(2));
+        assert_eq!(crate::products::low_stock(&conn).unwrap().len(), 1);
+        // Refund 1 with restock=true (2 -> 3), idempotent client_id returns same refund without double-restock
+        let rf1 = RefundIn {
+            id: sale.id,
+            lines: vec![RefundLine { line_id: sale.lines[0].id.unwrap(), qty: 1 }],
+            method: "transfer".into(),
+            reason: "cambio".into(),
+            clock_ok: false,
+            restock: true,
+            client_id: Some("rf-idem-1".into()),
+        };
+        let r1 = refund(&mut conn, &user, &s, &rf1).unwrap();
+        let r1_dup = refund(&mut conn, &user, &s, &rf1).unwrap();
+        assert_eq!(r1.id, r1_dup.id);
+        assert_eq!(r1.payment.method, "transfer");
+        assert_eq!(crate::products::get(&conn, tracked.id).unwrap().stock_qty, Some(3));
+        // Refund 1 with restock=false (stays 3)
+        let rf2 = RefundIn { client_id: Some("rf-idem-2".into()), restock: false, ..rf1 };
+        refund(&mut conn, &user, &s, &rf2).unwrap();
+        assert_eq!(crate::products::get(&conn, tracked.id).unwrap().stock_qty, Some(3));
+        // Void another sale restores stock automatically
+        let sale2 = finalize(&mut conn, &user, &s, vec![SaleLine { product_id: Some(tracked.id), name: tracked.name.clone(), qty: 2, unit_cents: 1000, vat_bp: 2100, ..SaleLine::default() }], &cash(None)).unwrap();
+        assert_eq!(crate::products::get(&conn, tracked.id).unwrap().stock_qty, Some(1));
+        void(&mut conn, sale2.id, "Ana", "error").unwrap();
+        assert_eq!(crate::products::get(&conn, tracked.id).unwrap().stock_qty, Some(3));
+        // Profit margin summary counts tracked cost_cents (net 3-2=1 unit of sale -> cost 400)
+        let day = sale.issued_at[..10].to_string();
+        let rep = crate::reports::summary(&conn, &crate::reports::Range { from: day.clone(), to: day }).unwrap();
+        assert_eq!(rep.cost_cents, 400);
+        assert_eq!(rep.margin_cents, rep.total_cents - 400);
+        // Stock moves audit log has entries for sale, refund, sale2, void
+        assert!(crate::products::stock_moves(&conn, Some(tracked.id), 20).unwrap().len() >= 4);
+        assert!(crate::products::stock_moves(&conn, None, 20).unwrap().iter().any(|m| m.product_name == "Funda Silicone"));
+        // Export stock CSV writes cleanly
+        let csv_path = crate::products::export_stock_csv(&conn).unwrap();
+        let csv_text = std::fs::read_to_string(&csv_path).unwrap();
+        assert!(csv_text.contains("Funda Silicone") && csv_text.contains("Producto;Código"), "{csv_text}");
+        let _ = std::fs::remove_file(&csv_path);
+        // Manual adjust_stock
+        let adj = crate::products::adjust_stock(&conn, tracked.id, Some(4), None, "Ana", "reposición").unwrap();
+        assert_eq!(adj.stock_qty, Some(7));
+        // Idempotent cash_moves
+        crate::cash::open(&conn, "Ana", 10_000).unwrap();
+        crate::cash::add_move_id(&conn, "Ana", -2000, "Saco", Some("cm-1")).unwrap();
+        crate::cash::add_move_id(&conn, "Ana", -2000, "Saco", Some("cm-1")).unwrap();
+        let open = crate::cash::open_session(&conn).unwrap().unwrap();
+        let dr = crate::cash::drawer(&conn, Some(open)).unwrap();
+        assert_eq!(dr.moves.len(), 1);
+    }
+
+    #[test]
+    fn v115_mixed_splits_and_transfer_across_book_cash_reports_and_print() {
+        let (mut conn, user, s) = setup();
+        let splits = PaymentSplits { cash_cents: 400, card_cents: 300, bizum_cents: 200, transfer_cents: 100 };
+        let bad = PaymentIn { method: "mixed".into(), tendered_cents: None, machine: None, splits: Some(PaymentSplits { cash_cents: 100, ..splits }) };
+        assert_eq!(finalize(&mut conn, &user, &s, vec![line("Combo", 1, 1000)], &bad).unwrap_err().0, "E_SPLIT_TOTAL");
+        let pay = PaymentIn { method: "mixed".into(), tendered_cents: None, machine: Some(1), splits: Some(splits) };
+        let t = finalize(&mut conn, &user, &s, vec![line("Combo", 1, 1000)], &pay).unwrap();
+        assert_eq!(t.payment.method, "mixed");
+        assert_eq!(t.payment.splits, Some(splits));
+        let day = t.issued_at[..10].to_string();
+        let range = crate::reports::Range { from: day.clone(), to: day.clone() };
+        let rows = crate::book::rows(&conn, &range, false, false).unwrap();
+        let bsum = crate::book::summary(&rows);
+        assert_eq!((bsum.cash_cents, bsum.card_cents, bsum.bizum_cents, bsum.other_cents), (400, 300, 200, 100));
+        assert_eq!(bsum.drawer_cents, 400);
+        let mb = crate::book::machines_between(&conn, &format!("{day}T00:00:00"), &format!("{day}T23:59:59")).unwrap();
+        assert_eq!(mb[0].sales_cents, 300);
+        let rsum = crate::reports::summary(&conn, &range).unwrap();
+        assert_eq!(rsum.total_cents, 1000);
+        // Thermal receipt shows mixed split breakdown
+        let txt = crate::layout::plain(&crate::layout::record(&t, &s, false, false), 48);
+        assert!(txt.contains("Pago mixto") && txt.contains("Efectivo") && txt.contains("Transferencia"), "{txt}");
     }
 }

@@ -1127,7 +1127,7 @@ mod tests {
     }
 
     fn cash() -> PaymentIn {
-        PaymentIn { method: "cash".into(), tendered_cents: None, machine: None }
+        PaymentIn { method: "cash".into(), tendered_cents: None, machine: None, splits: None }
     }
 
     #[derive(Debug)]
@@ -1211,6 +1211,8 @@ mod tests {
             method: "cash".into(),
             reason: "no cargan".into(),
             clock_ok: false,
+            restock: true,
+            client_id: None,
         };
         let refund = tickets::refund(&mut conn, &user, &s, &back).unwrap();
         let oops = tickets::finalize(&mut conn, &user, &s, vec![line("Cable USB-C", 1, 690, 2100)], &cash()).unwrap();

@@ -9,6 +9,20 @@ pub fn normalize(s: &str) -> String {
     s.strip_prefix("ES").filter(|rest| rest.len() == 9).map(str::to_string).unwrap_or(s)
 }
 
+// Accepts any country's passport, residence ID, tax ID or free-form document
+// string without forcing Spanish checksum rules.
+pub fn free_doc(s: &str) -> String {
+    let cleaned: String = s
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '/' | '.' | '_'))
+        .take(40)
+        .collect();
+    cleaned.trim().to_string()
+}
+
 fn dni_letter(n: u32) -> u8 {
     LETTERS[(n % 23) as usize]
 }

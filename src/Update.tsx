@@ -90,6 +90,9 @@ export function useUpdate(ticket: boolean, { on = true, auto: autoSet = false, q
   // the version downloaded and waiting, and how many checks have been made
   const [ready, setReady] = useState<string | null>(null);
   const [round, setRound] = useState(0);
+  // true when a verified installer was already waiting on disk at startup
+  const startupReady = useRef(false);
+  const bootedAt = useRef(Date.now());
   const running = useRef(false);
   const fetching = useRef(false);
   const lastCheck = useRef(0);
@@ -137,7 +140,16 @@ export function useUpdate(ticket: boolean, { on = true, auto: autoSet = false, q
 
   useEffect(() => {
     if (!native || !on) return;
-    const first = setTimeout(() => setDue(true), 3000);
+    // Check disk-cached verified installer immediately on launch for zero-wait restart updates
+    call<{ version: string } | null>('app.update.pending')
+      .then((p) => {
+        if (!p?.version) return;
+        startupReady.current = true;
+        setFound(p.version);
+        setReady(p.version);
+      })
+      .catch(() => {});
+    const first = setTimeout(() => setDue(true), 500);
     const again = setInterval(() => setDue(true), EVERY);
     const maybeCheck = () => {
       if (document.visibilityState === 'hidden') return;
@@ -244,17 +256,29 @@ export function useUpdate(ticket: boolean, { on = true, auto: autoSet = false, q
     };
   }, [on, auto, found, ready, round]);
 
-  // it runs once the till is free
+  // it runs once the till is free; if already verified on disk at startup and
+  // the cart is empty, install after a 2-second grace period on every restart
   const alone = auto && tries(found) < TRIES;
   const waiting = on && alone && !!found && ready === found;
   useEffect(() => {
     if (!waiting) return;
-    const t = setInterval(() => {
+    const checkRun = () => {
       if (holdNow.current || document.querySelector('.modal-back, .pay-back')) return;
+      const inStartup = (startupReady.current || Date.now() - bootedAt.current < 15_000) && !ticketNow.current;
+      if (inStartup) {
+        if (Date.now() - bootedAt.current < 2_000) return;
+        run(true, found);
+        return;
+      }
       if (Date.now() - seen.current < (ticketNow.current ? (force ? QUIET : LEFT) : quiet)) return;
       run(true, found);
-    }, 5000);
-    return () => clearInterval(t);
+    };
+    const fast = setTimeout(checkRun, 2_100);
+    const t = setInterval(checkRun, 5000);
+    return () => {
+      clearTimeout(fast);
+      clearInterval(t);
+    };
   }, [waiting, quiet, found, run, force]);
 
   return { found, auto: alone, later, checking, upToDate, failed, downloading, installing, progress, check, install, hide: () => setLater(true) };

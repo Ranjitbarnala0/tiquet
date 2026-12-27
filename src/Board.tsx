@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { fmt } from './format';
 import { tr } from './i18n';
 import { cardMachines, machineName } from './machines';
@@ -47,6 +47,8 @@ function columns(rows: DayRow[], s: Settings): Column[] {
 
   const bizum = by('bizum');
   if (s.payBizum || bizum.length) out.push({ id: 'bizum', dot: 'bizum', label: 'Bizum', rows: bizum, cents: as });
+  const other = rows.filter((r) => sold(r) && (r.method === 'transfer' || r.method === 'mixed'));
+  if (other.length) out.push({ id: 'other', dot: 'other', label: tr('Transf. / Mixto', 'Transf. / Mixed'), rows: other, cents: as });
   const recharges = rows.filter((r) => r.source === 'recharge');
   if (s.showRecharge || recharges.length) out.push({ id: 'recharge', dot: 'recharge', label: tr('Recargas', 'Recharges'), rows: recharges, cents: as });
   const expenses = rows.filter((r) => r.source === 'expense' || r.costCents !== 0);
@@ -57,9 +59,18 @@ function columns(rows: DayRow[], s: Settings): Column[] {
 // The day as it happens, each way of paying in its own stack with the newest on
 // top. Nothing here can be tapped: it only shows, so it can never add anything
 // to a sale.
-export function Board({ rows, settings }: { rows: DayRow[]; settings: Settings }) {
-  const stacks = useMemo(() => columns(rows, settings), [rows, settings]);
+export const Board = memo(function Board({ rows, settings }: { rows: DayRow[]; settings: Settings }) {
+  const stacks = useMemo(() => {
+    const raw = columns(rows, settings);
+    const cfg = (settings.boardColumns ?? '').trim();
+    if (!cfg) return raw;
+    if (cfg === 'none') return [];
+    const allowed = new Set(cfg.split(',').map((x) => x.trim()).filter(Boolean));
+    if (!allowed.size) return raw;
+    return raw.filter((c) => allowed.has(c.id) || (c.id.startsWith('card-') && allowed.has('card')));
+  }, [rows, settings]);
   const showMachineTag = settings.machines.length > 1 && settings.splitCardMachines === false;
+  if ((settings.boardColumns ?? '').trim() === 'none') return null;
   if (!rows.length) {
     return (
       <div className="board empty">
@@ -99,4 +110,4 @@ export function Board({ rows, settings }: { rows: DayRow[]; settings: Settings }
       })}
     </div>
   );
-}
+});

@@ -23,6 +23,7 @@ import { Cash } from './Cash';
 import { addDays, dateTime, eur, isoDate, shortDate } from './format';
 import { errorText, getLang, isPrinterSetup, isTransient, printText, tr, warningText } from './i18n';
 import { Paper } from './Paper';
+import { PartnerBanner } from './PartnerBanner';
 import { PrinterPick, type OneOff } from './PrinterPick';
 import { machineName, payOptions, payValue, type PayOption } from './machines';
 import { ExpenseModal, RechargeModal, type EntryDraft } from './Quick';
@@ -30,7 +31,7 @@ import { RefundModal } from './Refund';
 import { Reports } from './Reports';
 import { ShareDialog } from './Share';
 import { useToast } from './toast';
-import type { DayGone, DayList, DayRow, Logo, Method, PLine, Settings, TicketRecord, User } from './types';
+import type { DayGone, DayList, DayRow, Logo, Method, PartnerBundle, PLine, Settings, TicketRecord, User } from './types';
 import { Empty, Field, Modal, Segmented } from './ui';
 import { aeatText } from './Verifactu';
 
@@ -42,7 +43,15 @@ type DayPart = 'all' | 'sales' | 'recharges' | 'expenses';
 type Detail = { ticket: TicketRecord; lines: PLine[]; logo: Logo | null };
 
 export function methodName(m: string): string {
-  return m === 'cash' ? tr('Efectivo', 'Cash') : m === 'card' ? tr('Tarjeta', 'Card') : m === 'bizum' ? 'Bizum' : tr('Transferencia', 'Transfer');
+  return m === 'cash'
+    ? tr('Efectivo', 'Cash')
+    : m === 'card'
+      ? tr('Tarjeta', 'Card')
+      : m === 'bizum'
+        ? 'Bizum'
+        : m === 'mixed'
+          ? tr('Pago mixto', 'Mixed')
+          : tr('Transferencia', 'Transfer');
 }
 
 export function MethodIcon({ m }: { m: Method }) {
@@ -135,6 +144,7 @@ export function Day(props: {
   user: User;
   settings: Settings;
   logo: Logo | null;
+  partnerBundle: PartnerBundle;
   request: { view: DayView; n: number };
   onSetupPrinter?: () => void;
   // the same items in a new sale; with `correct`, one that replaces this ticket
@@ -162,6 +172,9 @@ export function Day(props: {
         {view === 'moves' && <Moves {...props} />}
         {view === 'cash' && <Cash user={props.user} settings={props.settings} />}
         {view === 'reports' && admin && <Reports settings={props.settings} />}
+      </div>
+      <div className="partner-foot">
+        <PartnerBanner bundle={props.partnerBundle} variant="footer" screen="day" admin={admin} />
       </div>
     </div>
   );
@@ -897,7 +910,7 @@ function Moves({ user, settings, logo, onSetupPrinter, onRepeat }: { user: User;
                 </div>
               </div>
               <div className="detail-paper">
-                <Paper lines={detail.lines} logo={detail.logo} cols={settings.columns} modern={settings.ticketStyle !== 'classic'} stamp={t.voidedAt ? tr('BORRADO', 'DELETED') : undefined} />
+                <Paper lines={detail.lines} logo={detail.logo} cols={settings.columns} modern={settings.ticketStyle !== 'classic'} nameFont={settings.ticketFont} stamp={t.voidedAt ? tr('BORRADO', 'DELETED') : undefined} />
               </div>
             </>
           )}

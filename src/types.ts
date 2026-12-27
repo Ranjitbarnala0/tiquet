@@ -1,9 +1,71 @@
 import type { Lang, PrinterState } from './i18n';
 
 export type Role = 'admin' | 'cashier';
-export type Method = 'cash' | 'card' | 'bizum';
-export type BookMethod = Method | 'transfer';
+export type Method = 'cash' | 'card' | 'bizum' | 'transfer' | 'mixed';
+export type BookMethod = Method;
 export type TicketKind = 'sale' | 'refund';
+
+export interface PaymentSplits {
+  cashCents: number;
+  cardCents: number;
+  bizumCents: number;
+  transferCents: number;
+}
+
+export interface PartnerCampaign {
+  id: number;
+  sponsor: string;
+  headline: string;
+  body: string;
+  cta: string;
+  url: string;
+  imageUrl?: string;
+  embedUrl?: string;
+  phone: string;
+  slot: string;
+  screens: string;
+  badge: string;
+  accent: string;
+  priority: number;
+}
+
+export interface PartnerBundle {
+  ads: boolean;
+  adsContact: string;
+  device: string;
+  shopName: string;
+  campaigns: PartnerCampaign[];
+}
+
+export interface CustomerRow {
+  id: number;
+  name: string;
+  docType: string;
+  nif: string;
+  address: string;
+  phone: string;
+  email: string;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface StockMove {
+  id: number;
+  productId: number;
+  productName?: string;
+  at: string;
+  byName: string;
+  delta: number;
+  afterQty: number;
+  kind: string;
+  refId: number | null;
+  note: string;
+}
+
+export interface DeskSummary {
+  lowStock: number;
+  readyRepairs: number;
+}
 
 export interface User {
   id: number;
@@ -104,6 +166,11 @@ export interface Settings {
   staffTotals: boolean;
   staffRefund: boolean;
   payBizum: boolean;
+  payTransfer?: boolean;
+  taxLabel?: string;
+  customVatRates?: string;
+  showStock?: boolean;
+  showCounterDesk?: boolean;
   showRecharge: boolean;
   showExpense: boolean;
   showRepairs: boolean;
@@ -147,10 +214,21 @@ export interface Settings {
   repairShowLegal?: boolean;
   splitCardMachines?: boolean;
   ticketStyle?: 'modern' | 'classic';
+  ticketFont?: 'sans' | 'serif' | 'mono' | 'display';
+  ticketCustomTitle?: string;
+  ticketShowTitle?: boolean;
+  ticketShowItemsCount?: boolean;
+  ticketShowPayment?: boolean;
+  billTemplate?: 'executive' | 'minimal' | 'classic';
+  billFont?: 'sans' | 'serif' | 'mono' | 'editorial';
+  billAccent?: string;
+  billIban?: string;
+  boardColumns?: string;
 }
 
 export interface Customer {
   name: string;
+  docType?: string;
   nif: string;
   address: string;
   phone?: string;
@@ -196,6 +274,11 @@ export interface Product {
   favorite: boolean;
   active: boolean;
   soldQty: number;
+  stockQty?: number | null;
+  minStock?: number;
+  costCents?: number;
+  category?: string;
+  unit?: string;
 }
 
 export interface SaleLine {
@@ -279,6 +362,7 @@ export interface Payment {
   tenderedCents: number;
   changeCents: number;
   machine: number | null;
+  splits?: PaymentSplits | null;
 }
 
 export interface Preview {
@@ -333,6 +417,9 @@ export interface TicketRecord {
   replacedBy: string | null;
   // free words printed on a bill
   note: string | null;
+  docTitle?: string;
+  taxLabel?: string;
+  taxNote?: string;
   // as it was issued; `vat` says how much of the VAT its paper shows
   shop: { vat?: 'full' | 'note' | 'none' | null };
 }
@@ -504,6 +591,7 @@ export interface DayRow {
   deletedBy: string | null;
   deletedAt: string | null;
   deleteReason: string | null;
+  splits?: PaymentSplits | null;
 }
 
 export interface DaySummary {
@@ -536,6 +624,7 @@ export interface MachineSum {
 
 export interface KnownCustomer {
   name: string;
+  docType?: string;
   nif: string;
   address: string;
   phone?: string;
@@ -579,5 +668,7 @@ export interface Summary {
   discountCents: number;
   changed: number;
   changedCents: number;
+  costCents?: number;
+  marginCents?: number;
   changes: { issuedAt: string; number: string; userName: string; name: string; qty: number; listCents: number; unitCents: number }[];
 }

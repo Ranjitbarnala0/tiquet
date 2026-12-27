@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKey, type MouseEvent as ReactMouse } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKey, type MouseEvent as ReactMouse } from 'react';
 import {
+  ArrowLeftRight,
   Banknote,
   Check,
   CornerDownLeft,
@@ -7,9 +8,11 @@ import {
   Eye,
   History,
   Minus,
+  Package,
   Pencil,
   Plus,
   Printer,
+  RotateCcw,
   Save,
   ScanBarcode,
   Search,
@@ -18,10 +21,12 @@ import {
   Smartphone,
   SmartphoneCharging,
   Star,
+  Tag,
   Trash2,
   Undo2,
   UserRound,
   Wallet,
+  Wrench,
   X,
 } from 'lucide-react';
 import { ApiError, call, toError } from './api';
@@ -33,14 +38,15 @@ import { ItemDialog, type ItemDraft } from './ItemDialog';
 import { cardMachines, machineName, payOptions, payValue, type PayOption } from './machines';
 import { customerNif } from './nif';
 import { Paper } from './Paper';
+import { PartnerBanner } from './PartnerBanner';
 import { BIG, ExpenseModal, RechargeModal, useEntrySave } from './Quick';
 import { ShareDialog } from './Share';
 import { useToast } from './toast';
-import type { CartLine, CashDrawer, CashSession, Customer, DayList, DaySummary, Finalized, KnownCustomer, Logo, Machine, Method, Preview, Product, Settings, TicketRecord } from './types';
+import type { CartLine, CashDrawer, CashSession, Customer, DayList, DaySummary, DeskSummary, Finalized, KnownCustomer, Logo, Machine, Method, PartnerBundle, PaymentSplits, Preview, Product, Settings, TicketRecord } from './types';
 
 type Shown = Preview & { forLines: string };
 import { printerLabel, usePrinterStatus } from './usePrinter';
-import { Field, Modal, useTrap } from './ui';
+import { Field, Modal, Segmented, useTrap } from './ui';
 
 type Option =
   | { kind: 'product'; product: Product; qty: number }
@@ -210,6 +216,8 @@ const METHODS: { id: Method; key: string; icon: typeof Banknote; label: () => st
   { id: 'cash', key: 'F1', icon: Banknote, label: () => tr('Efectivo', 'Cash') },
   { id: 'card', key: 'F2', icon: CreditCard, label: () => tr('Tarjeta', 'Card') },
   { id: 'bizum', key: 'F3', icon: Smartphone, label: () => 'Bizum' },
+  { id: 'transfer', key: 'F5', icon: ArrowLeftRight, label: () => tr('Transferencia', 'Transfer') },
+  { id: 'mixed', key: '', icon: Wallet, label: () => tr('Mixto', 'Mixed') },
 ];
 
 function PriceInput({ cents, onDone }: { cents: number; onDone: (c: number | null) => void }) {
@@ -317,13 +325,15 @@ interface Props {
   settings: Settings;
   logo: Logo | null;
   products: Product[];
+  partnerBundle: PartnerBundle;
+  onGo?: (to: 'sale' | 'day' | 'invoices' | 'repairs' | 'stock' | 'products' | 'settings') => void;
   onSold: () => void;
   onSetupPrinter?: () => void;
   // whether a ticket is on the screen or being charged
   onBusy: (busy: boolean) => void;
 }
 
-type Charge = { method: Method; machine: number | null; tendered: number | null; print: boolean; invoice: boolean };
+type Charge = { method: Method; machine: number | null; tendered: number | null; splits?: PaymentSplits; print: boolean; invoice: boolean };
 
 function Cell({ label, cents, dot, strong, minus }: { label: string; cents: number; dot?: 'cash' | 'card' | 'bizum' | 'recharge' | 'expense'; strong?: boolean; minus?: boolean }) {
   return (
@@ -339,7 +349,7 @@ function Cell({ label, cents, dot, strong, minus }: { label: string; cents: numb
 
 // The day at a glance, over the box: each way of paying apart, the total of
 // all, what went out and what is left.
-function DayStrip({ s, settings }: { s: DaySummary; settings: Settings }) {
+const DayStrip = memo(function DayStrip({ s, settings }: { s: DaySummary; settings: Settings }) {
   const on = settings.dayCells.split(',').filter((c) => c && (c !== 'recharge' || settings.showRecharge));
   if (!on.length) return null;
   const cards = cardMachines(settings);
@@ -368,7 +378,7 @@ function DayStrip({ s, settings }: { s: DaySummary; settings: Settings }) {
       {on.includes('net') && <Cell label={tr('Queda', 'Left')} cents={s.netCents} strong />}
     </div>
   );
-}
+});
 
 // Which machine, right where the hand already is: a big button for each, a
 // number or Enter for the keyboard.
@@ -437,7 +447,7 @@ function MachinePick({ machines, first, cents, onPick, onClose }: { machines: Ma
   );
 }
 
-export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, logo, products, onSold, onSetupPrinter, onBusy }: Props) {
+export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, logo, products, partnerBundle, onGo, onSold, onSetupPrinter, onBusy }: Props) {
   const toast = useToast();
   const [restored] = useState(() => storedCart(cartKey));
   const [lines, setLines] = useState<CartLine[]>(restored.lines);
@@ -465,11 +475,18 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
   const [machine, setMachine] = useState(settings.cardMachine);
   const [choosing, setChoosing] = useState(false);
   const [given, setGiven] = useState('');
+  const [splitText, setSplitText] = useState({ cash: '', card: '', bizum: '', transfer: '' });
+  const [discOpen, setDiscOpen] = useState(false);
+  const [discVal, setDiscVal] = useState('');
+  const [discMode, setDiscMode] = useState<'pct' | 'eur'>('pct');
+  const [desk, setDesk] = useState<DeskSummary>({ lowStock: 0, readyRepairs: 0 });
   // customer / invoice details (all optional unless legally required or NIF filled)
   const [invoice, setInvoice] = useState(false);
   const [billA4, setBillA4] = useState(false);
   const [wantBill, setWantBill] = useState(false);
-  const [customer, setCustomer] = useState<Customer>({ name: '', nif: '', address: '', phone: '', email: '' });
+  const [saleVatView, setSaleVatView] = useState<'' | 'full' | 'note' | 'none'>('');
+  const [saleDocTitle, setSaleDocTitle] = useState('');
+  const [customer, setCustomer] = useState<Customer>({ name: '', docType: 'DNI/NIE', nif: '', address: '', phone: '', email: '' });
   const [known, setKnown] = useState<KnownCustomer[]>([]);
   const [suggest, setSuggest] = useState(false);
   const [preview, setPreview] = useState<Shown | null>(null);
@@ -514,6 +531,9 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
     const date = isoDate(new Date());
     call<DayList>('day.list', { from: date, to: date })
       .then(setToday)
+      .catch(() => {});
+    call<DeskSummary>('desk.summary')
+      .then((d) => d && setDesk(d))
       .catch(() => {});
   }, []);
 
@@ -634,19 +654,30 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
   }, [hi]);
 
   const tendered = method === 'cash' ? parseMoney(given, 999_999_999) : null;
+  const splits: PaymentSplits = {
+    cashCents: Math.max(0, parseMoney(splitText.cash || '0', 999_999_999) ?? 0),
+    cardCents: Math.max(0, parseMoney(splitText.card || '0', 999_999_999) ?? 0),
+    bizumCents: Math.max(0, parseMoney(splitText.bizum || '0', 999_999_999) ?? 0),
+    transferCents: Math.max(0, parseMoney(splitText.transfer || '0', 999_999_999) ?? 0),
+  };
+  const splitSum = splits.cashCents + splits.cardCents + splits.bizumCents + splits.transferCents;
   const payload = lines.map(({ productId, name, qty, unitCents, vatBp, repairId }) => ({ productId, name, qty, unitCents, vatBp, repairId }));
   const linesKey = JSON.stringify(payload);
   const hasCustomer = [customer.name, customer.nif, customer.address, customer.phone ?? '', customer.email ?? ''].some((v) => v.trim().length > 0);
   const nifTrim = customer.nif.trim();
-  const nifBad = nifTrim.length > 0 && !customerNif(nifTrim);
+  const strictVf = settings.verifactu === 'prod';
+  const nifBad = strictVf && nifTrim.length > 0 && !customerNif(nifTrim);
+  const nifWarn = !strictVf && nifTrim.length > 0 && (!customer.docType || customer.docType === 'DNI/NIE') && !customerNif(nifTrim);
   const floatCents = parseMoney(float || '0', 999_999_999);
   const sendCustomer = hasCustomer && !nifBad && (!nifTrim || customer.name.trim().length > 0);
   const isBillSale = billA4 || wantBill || nifTrim.length > 0;
   const previewArgs = JSON.stringify({
     lines: payload,
-    payment: paying ? { method, tenderedCents: tendered ?? undefined } : undefined,
+    payment: paying ? { method, tenderedCents: tendered ?? undefined, splits: method === 'mixed' ? splits : undefined } : undefined,
     customer: (paying && invoice) || hasCustomer ? (sendCustomer ? customer : undefined) : undefined,
     bill: isBillSale || undefined,
+    vatView: saleVatView || undefined,
+    docTitle: saleDocTitle.trim() || undefined,
     replaces: fixing?.id,
   });
 
@@ -728,7 +759,8 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
   const overLimit = total > limit;
   const needsFullCustomer = overLimit || nifTrim.length > 0;
   const customerOk = !invoice ? true : !nifBad && (!needsFullCustomer || (customer.name.trim().length > 0 && nifTrim.length > 0));
-  const blocked = short || badAmount || tooMuch || negative || !customerOk || (overLimit && !invoice);
+  const splitBad = method === 'mixed' && splitSum !== total;
+  const blocked = short || badAmount || tooMuch || negative || splitBad || !customerOk || (overLimit && !invoice);
 
   const commit = (next: CartLine[]) => {
     history.current.push(lines);
@@ -896,6 +928,8 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
     const cleared = lines;
     commit([]);
     setSel(null);
+    setSaleVatView('');
+    setSaleDocTitle('');
     // brings back exactly what was cleared, ahead of anything added since
     const back = () => setLines((cur) => [...cleared, ...cur.filter((l) => !cleared.some((c) => c.key === l.key))]);
     toast.info(tr('Ticket vaciado', 'Ticket cleared'), { action: { label: tr('Deshacer', 'Undo'), run: back } });
@@ -1075,13 +1109,15 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
     const send = () =>
       call<Finalized>('sale.finalize', {
         lines: payload,
-        payment: { method: c.method, tenderedCents: c.tendered ?? undefined, machine: c.machine ?? undefined },
+        payment: { method: c.method, tenderedCents: c.tendered ?? undefined, machine: c.machine ?? undefined, splits: c.method === 'mixed' ? c.splits : undefined },
         print: c.print && !noPrinter,
         saleId: sentId,
         clockOk,
         expectedCents: total,
         customer: attachCust ? customer : undefined,
         bill: isBillSale || overLimit || undefined,
+        vatView: saleVatView || undefined,
+        docTitle: saleDocTitle.trim() || undefined,
         format: billA4 ? 'a4' : undefined,
         replaces: fixing?.id,
       });
@@ -1114,10 +1150,13 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
       setSel(next[next.length - 1]?.key ?? null);
       setPaying(false);
       setGiven('');
+      setSplitText({ cash: '', card: '', bizum: '', transfer: '' });
       setInvoice(false);
       setBillA4(false);
       setWantBill(false);
-      setCustomer({ name: '', nif: '', address: '', phone: '', email: '' });
+      setSaleVatView('');
+      setSaleDocTitle('');
+      setCustomer({ name: '', docType: 'DNI/NIE', nif: '', address: '', phone: '', email: '' });
       setLast({ ticket: r.ticket, printed: r.printed });
       if (fixing) toast.ok(`${fixing.number} ${tr('corregida', 'corrected')}: ${r.ticket.number}`);
       setFixing(null);
@@ -1186,7 +1225,36 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
 
   // the window's Enter and its buttons, once everything in it adds up
   const confirmPay = (print: boolean) => {
-    if (!blocked) finish({ method, machine: method === 'card' ? machine || null : null, tendered, print, invoice });
+    if (!blocked) {
+      const m = method === 'card' || (method === 'mixed' && splits.cardCents > 0) ? machine || null : null;
+      finish({ method, machine: m, tendered, splits: method === 'mixed' ? splits : undefined, print, invoice });
+    }
+  };
+
+  const applyPctDiscount = (pct: number) => {
+    const base = lines.reduce((s, l) => s + (l.unitCents > 0 ? l.qty * l.unitCents : 0), 0);
+    const off = Math.round((base * pct) / 100);
+    if (off > 0) addCustom(`Descuento ${pct}%`, -off, 1);
+  };
+
+  const applyCustomDiscount = () => {
+    const raw = discVal.trim();
+    if (!raw) return;
+    if (discMode === 'pct') {
+      const pct = Number(raw.replace(',', '.').replace('%', ''));
+      if (Number.isFinite(pct) && pct > 0 && pct <= 100) {
+        applyPctDiscount(pct);
+        setDiscVal('');
+        setDiscOpen(false);
+      }
+    } else {
+      const cents = parseMoney(raw);
+      if (cents && cents > 0) {
+        addCustom('Descuento', -cents, 1);
+        setDiscVal('');
+        setDiscOpen(false);
+      }
+    }
   };
 
   const onSearchKey = (e: ReactKey<HTMLInputElement>) => {
@@ -1349,6 +1417,53 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
       <section className="sale-main">
         <Board rows={today?.rows ?? []} settings={settings} />
 
+        {(today?.rows.length ?? 0) <= 10 ? (
+          <div className="desk-dock">
+            {settings.showCounterDesk !== false && (
+              <div className="desk-card">
+                <div className="desk-card-head">
+                  <b>{tr('Mostrador · Resumen rápido', 'Counter · Quick desk')}</b>
+                </div>
+                <div className="desk-stats">
+                  <button type="button" className={`desk-stat${desk.lowStock > 0 ? ' warn' : ''}`} onClick={() => onGo?.('stock')}>
+                    <Package size={15} />
+                    <span>{tr('Bajo stock', 'Low stock')}</span>
+                    <b>{desk.lowStock}</b>
+                  </button>
+                  {settings.showRepairs && (
+                    <button type="button" className={`desk-stat${desk.readyRepairs > 0 ? ' ok' : ''}`} onClick={() => onGo?.('repairs')}>
+                      <Wrench size={15} />
+                      <span>{tr('Rep. listas', 'Ready repairs')}</span>
+                      <b>{desk.readyRepairs}</b>
+                    </button>
+                  )}
+                  <button type="button" className="desk-stat" onClick={() => onGo?.('day')}>
+                    <RotateCcw size={15} />
+                    <span>{tr('Devolver', 'Return')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+            <PartnerBanner bundle={partnerBundle} variant="desk" screen="sale" admin={admin} />
+          </div>
+        ) : (
+          <div className="desk-dock compact">
+            {settings.showCounterDesk !== false && (
+              <div className="desk-mini-stats">
+                <button type="button" onClick={() => onGo?.('stock')}>
+                  <Package size={13} /> {desk.lowStock}
+                </button>
+                {settings.showRepairs && (
+                  <button type="button" onClick={() => onGo?.('repairs')}>
+                    <Wrench size={13} /> {desk.readyRepairs}
+                  </button>
+                )}
+              </div>
+            )}
+            <PartnerBanner bundle={partnerBundle} variant="strip" screen="sale" admin={admin} />
+          </div>
+        )}
+
         {day && <DayStrip s={day} settings={settings} />}
 
         <div className="bar-row">
@@ -1401,6 +1516,11 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
                         {o.qty > 1 && <span className="opt-qty">{o.qty}×</span>}
                         <span className="opt-name">{o.product.name}</span>
                         {o.product.favorite && <Star size={13} className="star" />}
+                        {settings.showStock !== false && o.product.stockQty !== null && o.product.stockQty !== undefined && (
+                          <span className={`opt-stock${o.product.stockQty <= (o.product.minStock ?? 0) ? ' low' : ''}`}>
+                            {o.product.stockQty} {o.product.unit || 'ud'}
+                          </span>
+                        )}
                         {o.product.barcode && <span className="opt-meta mono">{o.product.barcode}</span>}
                         <span className="opt-price">{o.product.priceCents ? eur(o.product.priceCents) : tr('Precio libre', 'Open price')}</span>
                       </>
@@ -1509,6 +1629,11 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
         )}
 
         <div className="till-lines" ref={linesRef}>
+          {lines.length === 0 && (
+            <div className="till-ad-wrap">
+              <PartnerBanner bundle={partnerBundle} variant="till" screen="sale" admin={admin} />
+            </div>
+          )}
           {stacked.map((l) => (
             <div key={l.key} className={`ln${sel === l.key ? ' sel' : ''}${left.includes(l.key) ? ' left' : ''}`} onMouseDown={() => setSel(l.key)}>
               {flash?.key === l.key && <i className="row-flash" key={flash.n} />}
@@ -1620,6 +1745,45 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
         </div>
 
         <div className="till-foot">
+          {lines.length > 0 && !negative && (
+            <div className="discount-bar">
+              <Tag size={13} />
+              {[5, 10, 15].map((pct) => (
+                <button key={pct} type="button" onMouseDown={keep} onClick={() => applyPctDiscount(pct)}>
+                  −{pct}%
+                </button>
+              ))}
+              {discOpen ? (
+                <span className="discount-custom">
+                  <button type="button" onMouseDown={keep} onClick={() => setDiscMode(discMode === 'pct' ? 'eur' : 'pct')}>
+                    {discMode === 'pct' ? '%' : '€'}
+                  </button>
+                  <input
+                    autoFocus
+                    value={discVal}
+                    inputMode="decimal"
+                    placeholder={discMode === 'pct' ? '20' : '5,00'}
+                    onChange={(e) => setDiscVal(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        applyCustomDiscount();
+                      } else if (e.key === 'Escape') {
+                        setDiscOpen(false);
+                      }
+                    }}
+                  />
+                  <button type="button" className="ok" onMouseDown={keep} onClick={applyCustomDiscount}>
+                    <Check size={12} />
+                  </button>
+                </span>
+              ) : (
+                <button type="button" onMouseDown={keep} onClick={() => setDiscOpen(true)}>
+                  {tr('Otro', 'Custom')}
+                </button>
+              )}
+            </div>
+          )}
           <div className="till-total">
             <span>{tr('Total', 'Total')}</span>
             <strong>{eur(total)}</strong>
@@ -1774,11 +1938,14 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
                 <strong>{eur(total)}</strong>
               </div>
               <div className="methods">
-                {METHODS.map((m) => (
-                  <button key={m.id} className={`method${method === m.id ? ' on' : ''}`} onMouseDown={keep} onClick={() => setMethod(m.id)}>
+                {METHODS.filter((m) => m.id !== 'transfer' || settings.payTransfer !== false).map((m) => (
+                  <button key={m.id} className={`method${method === m.id ? ' on' : ''}`} onMouseDown={keep} onClick={() => {
+                    setMethod(m.id);
+                    if (m.id === 'mixed' && splitSum === 0) setSplitText({ cash: fmt(total), card: '', bizum: '', transfer: '' });
+                  }}>
                     <m.icon size={20} />
                     <span>{m.label()}</span>
-                    <kbd>{m.key}</kbd>
+                    {m.key && <kbd>{m.key}</kbd>}
                   </button>
                 ))}
               </div>
@@ -1813,12 +1980,53 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
                     </div>
                   )}
                 </div>
+              ) : method === 'mixed' ? (
+                <div className="split-box">
+                  <div className="split-grid">
+                    {([
+                      ['cash', tr('Efectivo', 'Cash')],
+                      ['card', tr('Tarjeta', 'Card')],
+                      ['bizum', 'Bizum'],
+                      ['transfer', tr('Transferencia', 'Transfer')],
+                    ] as const).map(([key, label]) => (
+                      <label key={key} className="field">
+                        <span className="field-label">{label}</span>
+                        <div className="money-input">
+                          <input
+                            value={splitText[key]}
+                            onChange={(e) => setSplitText((cur) => ({ ...cur, [key]: e.target.value }))}
+                            placeholder="0,00"
+                            inputMode="decimal"
+                          />
+                          <span>€</span>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                  <div className={`change${splitBad ? ' short' : ''}`}>
+                    <span>{splitBad ? tr('Diferencia por repartir', 'Remaining') : tr('Cuadrado', 'Balanced')}</span>
+                    <strong>{eur(total - splitSum)}</strong>
+                  </div>
+                  {splits.cardCents > 0 && several && (
+                    <div className="ways" role="radiogroup" aria-label={tr('¿Con qué máquina?', 'Which machine?')}>
+                      {cards.map((m, i) => (
+                        <button key={m.id} role="radio" aria-checked={machine === m.id} className={`way${machine === m.id ? ' on' : ''}`} onMouseDown={keep} onClick={() => setMachine(m.id)}>
+                          <CreditCard size={18} />
+                          <span>{m.name}</span>
+                          <kbd>{i + 1}</kbd>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               ) : (
                 <>
                   <p className="pay-note">
                     {method === 'card'
                       ? tr('Cobra en el datáfono y confirma aquí.', 'Take the payment on the card terminal, then confirm here.')
-                      : tr('Comprueba que el Bizum ha llegado y confirma.', 'Check that the Bizum payment has arrived, then confirm.')}
+                      : method === 'transfer'
+                        ? tr('Confirma que el cliente ha hecho la transferencia bancaria.', 'Confirm the customer sent the bank transfer.')
+                        : tr('Comprueba que el Bizum ha llegado y confirma.', 'Check that the Bizum payment has arrived, then confirm.')}
                   </p>
                   {method === 'card' && several && (
                     <div className="ways" role="radiogroup" aria-label={tr('¿Con qué máquina?', 'Which machine?')}>
@@ -1906,8 +2114,16 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
                         )}
                       </div>
                     </Field>
-                    <Field label={overLimit ? 'NIF' : tr('NIF (opcional)', 'NIF (optional)')} error={nifBad ? tr('Revisa el NIF', 'Check the NIF') : undefined}>
-                      <input value={customer.nif} onChange={(e) => setCustomer({ ...customer, nif: e.target.value.toUpperCase() })} maxLength={20} placeholder="B12345674" />
+                    <Field label={tr('Documento (opcional)', 'ID document (optional)')} error={nifBad ? tr('Revisa el NIF', 'Check the NIF') : undefined} hint={nifWarn ? tr('Formato no español (se permite)', 'Non-Spanish format (allowed)') : undefined}>
+                      <div className="doc-combo">
+                        <select value={customer.docType || 'DNI/NIE'} onChange={(e) => setCustomer({ ...customer, docType: e.target.value })}>
+                          <option value="DNI/NIE">DNI/NIE</option>
+                          <option value="Pasaporte">{tr('Pasaporte', 'Passport')}</option>
+                          <option value="CIF/VAT">CIF/VAT</option>
+                          <option value="Otro">{tr('Otro', 'Other')}</option>
+                        </select>
+                        <input value={customer.nif} onChange={(e) => setCustomer({ ...customer, nif: e.target.value.toUpperCase() })} maxLength={32} placeholder="B12345674 / AB-994021" />
+                      </div>
                     </Field>
                   </div>
                   <div className="grid2">
@@ -1939,6 +2155,29 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
                   {tr('+ Añadir cliente o factura (opcional)', '+ Add customer or invoice (optional)')}
                 </button>
               )}
+              <div className="ticket-opts-box">
+                <div className="ticket-opts-head">
+                  <span>{tr('Personalizar este ticket', 'Customize this ticket')}</span>
+                </div>
+                <Segmented
+                  value={saleVatView}
+                  onChange={(v) => {
+                    if (settings.verifactu === 'off') setSaleVatView(v as '' | 'full' | 'note' | 'none');
+                  }}
+                  options={[
+                    { value: '', label: tr('Ajustes', 'Default') },
+                    { value: 'full', label: tr('Desglose', 'Full VAT') },
+                    { value: 'note', label: tr('IVA incl.', 'VAT incl.') },
+                    { value: 'none', label: tr('Sin IVA', 'No VAT') },
+                  ]}
+                />
+                <input
+                  value={saleDocTitle}
+                  onChange={(e) => setSaleDocTitle(e.target.value)}
+                  maxLength={40}
+                  placeholder={tr('Título opcional (Ticket, Recibo, Nota…)', 'Optional title (Ticket, Receipt, Note…)')}
+                />
+              </div>
             </div>
             <div className="pay-actions">
               {noPrinter ? (
@@ -1983,7 +2222,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
       {seeTicket && preview && (
         <Modal title={tr('Así saldrá el ticket', 'This is how the ticket will look')} onClose={() => setSeeTicket(false)}>
           <div className="see-ticket">
-            <Paper lines={preview.lines} logo={logo} cols={settings.columns} modern={settings.ticketStyle !== 'classic'} />
+            <Paper lines={preview.lines} logo={logo} cols={settings.columns} modern={settings.ticketStyle !== 'classic'} nameFont={settings.ticketFont} />
           </div>
           {previewErr && <p className="form-error">{previewErr}</p>}
         </Modal>

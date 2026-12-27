@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Archive, FileSpreadsheet, Package, Plus, Search, Star, Trash2 } from 'lucide-react';
+import { Archive, FileSpreadsheet, Minus, Package, Plus, Search, Star, Trash2 } from 'lucide-react';
 import { call } from './api';
 import { parseCsv, toProducts, type ProductIn } from './csv';
-import { eur, fmt, norm, parseMoney, productOrder, rate, VAT_RATES } from './format';
+import { eur, fmt, norm, parseMoney, parseVatRates, productOrder, rate } from './format';
 import { errorText, tr } from './i18n';
+import { PartnerBanner } from './PartnerBanner';
 import { useToast } from './toast';
-import type { Product, Settings } from './types';
+import type { PartnerBundle, Product, Settings, StockMove } from './types';
 import { Drawer, Empty, Field, Modal, Toggle } from './ui';
 
 // a long catalogue is searched, not scrolled; drawing thousands of rows only
@@ -20,18 +21,27 @@ interface Draft {
   barcode: string;
   favorite: boolean;
   active: boolean;
+  trackStock: boolean;
+  stockQty: string;
+  minStock: string;
+  cost: string;
+  category: string;
+  unit: string;
 }
 
-export function Products({ settings, onChanged }: { settings: Settings; onChanged: () => void }) {
+export function Products({ settings, partnerBundle, onChanged }: { settings: Settings; partnerBundle: PartnerBundle; onChanged: () => void }) {
   const toast = useToast();
   const [all, setAll] = useState<Product[] | null>(null);
   const [q, setQ] = useState('');
   const [archived, setArchived] = useState(false);
+  const [lowOnly, setLowOnly] = useState(false);
   const [edit, setEdit] = useState<Draft | null>(null);
+  const [moves, setMoves] = useState<StockMove[]>([]);
   const [opened, setOpened] = useState('');
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState<{ file: string; rows: ProductIn[]; skipped: number; columns: string[] } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const vatRates = useMemo(() => parseVatRates(settings.customVatRates), [settings.customVatRates]);
 
   const load = useCallback(() => {
     call<Product[]>('products.list', { all: true })
@@ -43,27 +53,70 @@ export function Products({ settings, onChanged }: { settings: Settings; onChange
 
   const shown = useMemo(() => {
     const tokens = norm(q).split(/\s+/).filter(Boolean);
-    return (all ?? []).filter((p) => p.active !== archived && tokens.every((t) => norm(p.name).includes(t) || p.barcode.includes(t))).sort(productOrder(settings.productOrder === 'az'));
-  }, [all, q, archived, settings.productOrder]);
+    return (all ?? [])
+      .filter((p) => {
+        if (p.active === archived) return false;
+        if (lowOnly && (p.stockQty === null || p.stockQty === undefined || p.stockQty > (p.minStock ?? 0))) return false;
+        return tokens.every((t) => norm(p.name).includes(t) || p.barcode.includes(t) || norm(p.category ?? '').includes(t));
+      })
+      .sort(productOrder(settings.productOrder === 'az'));
+  }, [all, q, archived, lowOnly, settings.productOrder]);
 
   const archivedCount = (all ?? []).filter((p) => !p.active).length;
+  const lowCount = (all ?? []).filter((p) => p.active && p.stockQty !== null && p.stockQty !== undefined && p.stockQty <= (p.minStock ?? 0)).length;
 
   const open = (p?: Product) => {
-    const d = p
-      ? { id: p.id, name: p.name, price: fmt(p.priceCents), vatBp: p.vatBp, barcode: p.barcode, favorite: p.favorite, active: p.active }
-      : { id: 0, name: '', price: '', vatBp: settings.defaultVatBp, barcode: '', favorite: false, active: true };
+    const d: Draft = p
+      ? {
+          id: p.id,
+          name: p.name,
+          price: fmt(p.priceCents),
+          vatBp: p.vatBp,
+          barcode: p.barcode,
+          favorite: p.favorite,
+          active: p.active,
+          trackStock: p.stockQty !== null && p.stockQty !== undefined,
+          stockQty: p.stockQty !== null && p.stockQty !== undefined ? String(p.stockQty) : '0',
+          minStock: String(p.minStock ?? 0),
+          cost: (p.costCents ?? 0) > 0 ? fmt(p.costCents ?? 0) : '',
+          category: p.category ?? '',
+          unit: p.unit ?? '',
+        }
+      : {
+          id: 0,
+          name: '',
+          price: '',
+          vatBp: settings.defaultVatBp,
+          barcode: '',
+          favorite: false,
+          active: true,
+          trackStock: false,
+          stockQty: '0',
+          minStock: '0',
+          cost: '',
+          category: '',
+          unit: '',
+        };
     setEdit(d);
     setOpened(JSON.stringify(d));
+    setMoves([]);
+    if (p?.id) {
+      call<StockMove[]>('products.stock.moves', { productId: p.id, limit: 20 })
+        .then(setMoves)
+        .catch(() => setMoves([]));
+    }
   };
   const dirty = !!edit && JSON.stringify(edit) !== opened;
 
   const price = edit ? parseMoney(edit.price || '0') : null;
-  const valid = !!edit && edit.name.trim().length > 0 && price !== null && price >= 0;
+  const costParsed = edit && edit.cost.trim() ? parseMoney(edit.cost) : 0;
+  const valid = !!edit && edit.name.trim().length > 0 && price !== null && price >= 0 && costParsed !== null && costParsed >= 0;
 
   const save = async (d: Draft, patch: Partial<Draft> = {}) => {
     const next = { ...d, ...patch };
     const cents = parseMoney(next.price || '0');
-    if (busy || !next.name.trim() || cents === null || cents < 0) return;
+    const costCents = next.cost.trim() ? parseMoney(next.cost) : 0;
+    if (busy || !next.name.trim() || cents === null || cents < 0 || costCents === null || costCents < 0) return;
     setBusy(true);
     try {
       await call<Product>('products.save', {
@@ -74,6 +127,11 @@ export function Products({ settings, onChanged }: { settings: Settings; onChange
         barcode: next.barcode,
         favorite: next.favorite,
         active: next.active,
+        stockQty: next.trackStock ? Math.round(Number(next.stockQty) || 0) : null,
+        minStock: Math.max(0, Math.round(Number(next.minStock) || 0)),
+        costCents,
+        category: next.category.trim(),
+        unit: next.unit.trim(),
       });
       toast.ok(
         patch.active === false
@@ -89,6 +147,16 @@ export function Products({ settings, onChanged }: { settings: Settings; onChange
       toast.error(errorText(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const adjustStock = async (p: Product, delta: number) => {
+    try {
+      await call('products.stock.adjust', { id: p.id, delta, note: delta > 0 ? tr('Reposición rápida', 'Quick restock') : tr('Ajuste rápido', 'Quick adjust') });
+      load();
+      onChanged();
+    } catch (e) {
+      toast.error(errorText(e));
     }
   };
 
@@ -159,10 +227,18 @@ export function Products({ settings, onChanged }: { settings: Settings; onChange
           <h1>{tr('Productos', 'Products')}</h1>
           <p className="muted">
             {(all ?? []).length - archivedCount} {tr('activos', 'active')}
+            {lowCount > 0 && (
+              <>
+                {' · '}
+                <button className={`link${lowOnly ? ' strong' : ''}`} onClick={() => { setArchived(false); setLowOnly(!lowOnly); }}>
+                  {lowOnly ? tr('ver todos', 'show all') : `${lowCount} ${tr('bajo stock', 'low stock')}`}
+                </button>
+              </>
+            )}
             {archivedCount > 0 && (
               <>
                 {' · '}
-                <button className="link" onClick={() => setArchived(!archived)}>
+                <button className="link" onClick={() => { setLowOnly(false); setArchived(!archived); }}>
                   {archived ? tr('ver activos', 'show active') : `${archivedCount} ${tr('archivados', 'archived')}`}
                 </button>
               </>
@@ -203,13 +279,18 @@ export function Products({ settings, onChanged }: { settings: Settings; onChange
                 <th className="w-star" />
                 <th>{tr('Nombre', 'Name')}</th>
                 <th>{tr('Código', 'Code')}</th>
+                <th className="num">Stock</th>
                 <th className="num">IVA</th>
                 <th className="num">{tr('Precio', 'Price')}</th>
                 <th className="num">{tr('Vendidos', 'Sold')}</th>
               </tr>
             </thead>
             <tbody>
-              {shown.slice(0, SHOW).map((p) => (
+              {shown.slice(0, SHOW).map((p) => {
+                const tracked = p.stockQty !== null && p.stockQty !== undefined;
+                const low = tracked && (p.stockQty ?? 0) <= (p.minStock ?? 0);
+                const margin = (p.costCents ?? 0) > 0 && p.priceCents > 0 ? Math.round(((p.priceCents - (p.costCents ?? 0)) / p.priceCents) * 100) : null;
+                return (
                 <tr key={p.id} onClick={() => open(p)} className="clickable">
                   <td className="w-star">
                     <button
@@ -224,13 +305,33 @@ export function Products({ settings, onChanged }: { settings: Settings; onChange
                       <Star size={16} />
                     </button>
                   </td>
-                  <td className="strong">{p.name}</td>
+                  <td>
+                    <span className="strong">{p.name}</span>
+                    {p.category && <span className="badge prod-cat">{p.category}</span>}
+                    {margin !== null && <span className="badge green prod-cat">{margin}%</span>}
+                  </td>
                   <td className="mono muted">{p.barcode || '-'}</td>
+                  <td className="num" onClick={(e) => e.stopPropagation()}>
+                    {tracked ? (
+                      <span className={`stock-inline${low ? ' low' : ''}`}>
+                        <button type="button" onClick={() => adjustStock(p, -1)} aria-label={tr('Restar 1', 'Subtract 1')}>
+                          <Minus size={12} />
+                        </button>
+                        <b>{p.stockQty}{p.unit ? ` ${p.unit}` : ''}</b>
+                        <button type="button" onClick={() => adjustStock(p, 1)} aria-label={tr('Sumar 1', 'Add 1')}>
+                          <Plus size={12} />
+                        </button>
+                      </span>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
+                  </td>
                   <td className="num muted">{rate(p.vatBp)}</td>
                   <td className="num strong">{p.priceCents ? eur(p.priceCents) : <span className="badge">{tr('Libre', 'Open')}</span>}</td>
                   <td className="num muted">{p.soldQty}</td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -285,7 +386,7 @@ export function Products({ settings, onChanged }: { settings: Settings; onChange
               </Field>
               <Field label="IVA">
                 <select value={edit.vatBp} onChange={(e) => setEdit({ ...edit, vatBp: Number(e.target.value) })}>
-                  {[...new Set([...VAT_RATES, edit.vatBp])].map((r) => (
+                  {[...new Set([...vatRates, edit.vatBp])].map((r) => (
                     <option key={r} value={r}>
                       {rate(r)}
                     </option>
@@ -293,6 +394,50 @@ export function Products({ settings, onChanged }: { settings: Settings; onChange
                 </select>
               </Field>
             </div>
+            <div className="grid2">
+              <Field label={tr('Categoría (opcional)', 'Category (optional)')}>
+                <input value={edit.category} onChange={(e) => setEdit({ ...edit, category: e.target.value })} maxLength={40} placeholder={tr('Fundas, Cables…', 'Cases, Cables…')} />
+              </Field>
+              <Field label={tr('Unidad (opcional)', 'Unit (optional)')}>
+                <input value={edit.unit} onChange={(e) => setEdit({ ...edit, unit: e.target.value })} maxLength={16} placeholder="ud, h, pack…" />
+              </Field>
+            </div>
+            <Field label={tr('Coste unitario (opcional)', 'Unit cost (optional)')} hint={tr('Solo para informes internos de margen', 'For internal margin reports only')}>
+              <div className="money-input">
+                <input value={edit.cost} onChange={(e) => setEdit({ ...edit, cost: e.target.value })} inputMode="decimal" placeholder="0,00" />
+                <span>€</span>
+              </div>
+            </Field>
+            <Toggle
+              checked={edit.trackStock}
+              onChange={(v) => setEdit({ ...edit, trackStock: v })}
+              label={tr('Controlar stock', 'Track stock')}
+              hint={tr('Descuenta al vender y repone al devolver o anular', 'Deducts on sale and restocks on return or void')}
+            />
+            {edit.trackStock && (
+              <div className="grid2">
+                <Field label={tr('Stock actual', 'Current stock')}>
+                  <input type="number" value={edit.stockQty} onChange={(e) => setEdit({ ...edit, stockQty: e.target.value })} />
+                </Field>
+                <Field label={tr('Stock mínimo (aviso)', 'Low stock alert')}>
+                  <input type="number" min={0} value={edit.minStock} onChange={(e) => setEdit({ ...edit, minStock: e.target.value })} />
+                </Field>
+              </div>
+            )}
+            {moves.length > 0 && (
+              <div className="stock-history">
+                <span className="field-label">{tr('Últimos movimientos de stock', 'Recent stock moves')}</span>
+                <ul>
+                  {moves.slice(0, 6).map((m) => (
+                    <li key={m.id}>
+                      <span className={m.delta >= 0 ? 'pos' : 'neg'}>{m.delta >= 0 ? `+${m.delta}` : m.delta}</span>
+                      <span>{m.note || m.kind}</span>
+                      <small className="muted">→ {m.afterQty}</small>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <Field label={tr('Código de barras', 'Barcode')} hint={tr('Opcional. Haz clic aquí y escanéalo.', 'Optional. Click here and scan it.')}>
               <input
                 value={edit.barcode}
@@ -368,6 +513,9 @@ export function Products({ settings, onChanged }: { settings: Settings; onChange
           </div>
         </Modal>
       )}
+      <div className="partner-foot">
+        <PartnerBanner bundle={partnerBundle} variant="footer" screen="products" admin />
+      </div>
     </div>
   );
 }

@@ -85,9 +85,17 @@ async fn call(app: AppHandle, cmd: String, mut args: Value) -> Result<Value, Str
     match cmd.as_str() {
         // anyone at the till may update, and so may the failure screen
         "app.update.check" => return update::check(&app).await,
-        "app.update.fetch" => return update::fetch(&app).await,
+        "app.update.pending" => {
+            let shell = app.state::<Shell>();
+            return Ok(shell.data_dir.as_deref().map(update::pending).unwrap_or(Value::Null));
+        }
+        "app.update.fetch" => {
+            let dir = app.state::<Shell>().data_dir.clone();
+            return update::fetch(&app, dir.as_deref()).await;
+        }
         "app.update.install" => {
-            let out = update::install(&app).await;
+            let dir = app.state::<Shell>().data_dir.clone();
+            let out = update::install(&app, dir.as_deref()).await;
             // Still here: nothing was installed. If the shop's other PCs had
             // been asked to wait for it, they are answered again; the port
             // may take a moment to come free.
@@ -110,7 +118,8 @@ async fn call(app: AppHandle, cmd: String, mut args: Value) -> Result<Value, Str
             return out;
         }
         "app.ready" if update::testing() => {
-            if let Err(e) = update::install(&app).await {
+            let dir = app.state::<Shell>().data_dir.clone();
+            if let Err(e) = update::install(&app, dir.as_deref()).await {
                 args["ok"] = json!(false);
                 args["update"] = json!(e);
             }

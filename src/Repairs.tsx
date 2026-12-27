@@ -7,10 +7,11 @@ import { errorText, isPrinterSetup, isTransient, tr, warningText } from './i18n'
 import type { ItemDraft } from './ItemDialog';
 import { BRANDS, DEVICES, FAULTS } from './devices';
 import { Paper } from './Paper';
+import { PartnerBanner } from './PartnerBanner';
 import { RepairWhatsApp } from './Share';
 import { useToast } from './toast';
 import { cardMachines } from './machines';
-import type { Logo, Method, PayState, PLine, Repair, RepairCreated, RepairData, RepairDetail, RepairEvent, RepairStatus, RepairSummary, Settings, User } from './types';
+import type { Logo, Method, PartnerBundle, PayState, PLine, Repair, RepairCreated, RepairData, RepairDetail, RepairEvent, RepairStatus, RepairSummary, Settings, User } from './types';
 import { Drawer, Empty, Field, Modal, Segmented } from './ui';
 import { printerLabel } from './usePrinter';
 
@@ -553,7 +554,7 @@ function RepairForm({ repair, settings, logo, onClose, onSaved, onSetupPrinter }
               { value: 'slip', label: tr('Etiqueta', 'Tag') },
             ]}
           />
-          {paper && <Paper lines={show === 'resguardo' ? paper.resguardo : paper.slip} logo={show === 'resguardo' ? logo : null} cols={settings.columns} modern={settings.ticketStyle !== 'classic'} />}
+          {paper && <Paper lines={show === 'resguardo' ? paper.resguardo : paper.slip} logo={show === 'resguardo' ? logo : null} cols={settings.columns} modern={settings.ticketStyle !== 'classic'} nameFont={settings.ticketFont} />}
         </div>
       </div>
       {clock && (
@@ -670,12 +671,13 @@ interface Props {
   user: User;
   settings: Settings;
   logo: Logo | null;
+  partnerBundle: PartnerBundle;
   onSetupPrinter?: () => void;
   // "Entregar y cobrar": the line goes to Venta
   onCharge: (line: ItemDraft, number: string) => void;
 }
 
-export function Repairs({ user, settings, logo, onSetupPrinter, onCharge }: Props) {
+export function Repairs({ user, settings, logo, partnerBundle, onSetupPrinter, onCharge }: Props) {
   const toast = useToast();
   const [filter, setFilter] = useState<Filter>('open');
   const [q, setQ] = useState('');
@@ -844,6 +846,9 @@ export function Repairs({ user, settings, logo, onSetupPrinter, onCharge }: Prop
               text={q ? tr('Prueba con otro número, nombre o teléfono.', 'Try another number, name or phone.') : tr('Los equipos que dejen los clientes aparecerán aquí.', 'Devices customers leave will show up here.')}
             />
           )}
+        </div>
+        <div className="partner-foot">
+          <PartnerBanner bundle={partnerBundle} variant="footer" screen="repairs" admin={admin} />
         </div>
       </section>
 

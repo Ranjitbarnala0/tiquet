@@ -191,6 +191,22 @@ const errors: Record<string, [string, string]> = {
   E_AEAT_FAULT: ['La AEAT no aceptó el envío: {s}', 'The AEAT did not accept the submission: {s}'],
   E_AEAT_REPLY: ['La respuesta de la AEAT no se pudo leer', 'The AEAT’s answer could not be read'],
   E_UPDATE: ['No se pudo actualizar ({s})', 'Could not update ({s})'],
+  E_VERIFACTU_LOCKED: [
+    'Con VERI*FACTU activo no se puede cambiar el número ni la fecha del documento.',
+    'Document number and date cannot be changed while VERI*FACTU is active.',
+  ],
+  E_NUMBER_TAKEN: [
+    'Ese número de factura ya existe. Elige otro número.',
+    'That invoice number is already used. Pick another number.',
+  ],
+  E_SPLIT_TOTAL: [
+    'Los importes del pago mixto deben sumar exactamente el total.',
+    'The split payment amounts must add up exactly to the total.',
+  ],
+  E_TRAINING_REAL: [
+    'En modo prueba no se modifica la caja real ni se crean reparaciones reales.',
+    'Training mode cannot change the real till or create real repairs.',
+  ],
 };
 
 const certWhy: Record<string, [string, string]> = {

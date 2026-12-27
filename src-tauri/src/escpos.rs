@@ -17,6 +17,7 @@ pub struct Opts {
     pub kick: bool,
     pub cancel_chinese: bool,
     pub modern: bool,
+    pub name_font: String,
 }
 
 impl Opts {
@@ -29,6 +30,7 @@ impl Opts {
             kick,
             cancel_chinese: s.cancel_chinese,
             modern: s.ticket_style == "modern" && s.printer_kind != "serial",
+            name_font: s.ticket_font.clone(),
         }
     }
 }
@@ -54,7 +56,7 @@ fn finish(b: &mut Vec<u8>, o: &Opts) {
 pub fn document(lines: &[Line], logo: Option<&Logo>, o: &Opts) -> Vec<u8> {
     let mut b = Vec::with_capacity(4096);
     if o.modern {
-        if let Some((bits, row, h)) = render_modern(lines, logo, o.cols) {
+        if let Some((bits, row, h)) = render_modern(lines, logo, o.cols, &o.name_font) {
             // Pure raster job: send only reset, optional drawer kick, left-align,
             // and a 0-dot buffer flush (ESC J 0). Text-mode setup commands such
             // as ESC 2 directly before GS v 0 cause some 58 mm clones to reject
@@ -63,7 +65,9 @@ pub fn document(lines: &[Line], logo: Option<&Logo>, o: &Opts) -> Vec<u8> {
             if o.kick {
                 b.extend_from_slice(&KICK);
             }
-            b.extend_from_slice(&[ESC, b'a', 0, ESC, b'J', 0]);
+            // Advance ~3 mm (24 dots) before the first raster band so cheap
+            // 58 mm / 80 mm print heads finish settling before line 1 burns.
+            b.extend_from_slice(&[ESC, b'a', 0, ESC, b'J', 24]);
             bands(&mut b, &bits, row, h);
             finish(&mut b, o);
             return b;
@@ -73,6 +77,8 @@ pub fn document(lines: &[Line], logo: Option<&Logo>, o: &Opts) -> Vec<u8> {
     if o.kick {
         b.extend_from_slice(&KICK);
     }
+    // ~3 mm lead-in feed so the very first line never clips when a printer wakes up late
+    b.extend_from_slice(&[ESC, b'J', 24]);
     for line in lines {
         match line {
             Line::Logo => {
@@ -226,7 +232,7 @@ pub fn charset_test(s: &Settings) -> Vec<u8> {
 }
 
 #[cfg(not(windows))]
-fn render_modern(_lines: &[Line], _logo: Option<&Logo>, _cols: usize) -> Option<(Vec<u8>, usize, usize)> {
+fn render_modern(_lines: &[Line], _logo: Option<&Logo>, _cols: usize, _name_font: &str) -> Option<(Vec<u8>, usize, usize)> {
     None
 }
 
@@ -235,7 +241,7 @@ fn render_modern(_lines: &[Line], _logo: Option<&Logo>, _cols: usize) -> Option<
 // frames that never exceed ~45% black dots per row (preventing voltage-droop
 // dropout and smudging on 58 mm USB thermal print heads).
 #[cfg(windows)]
-fn render_modern(lines: &[Line], logo: Option<&Logo>, cols: usize) -> Option<(Vec<u8>, usize, usize)> {
+fn render_modern(lines: &[Line], logo: Option<&Logo>, cols: usize, name_font: &str) -> Option<(Vec<u8>, usize, usize)> {
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::RECT;
@@ -286,8 +292,14 @@ fn render_modern(lines: &[Line], logo: Option<&Logo>, cols: usize) -> Option<(Ve
     let pad_x = if cols <= 32 { 6 } else { 10 };
     let inner_w = paper as i32 - 2 * pad_x;
 
-    let f_big = make_font("Segoe UI", sc(36.0), 0, FW_BOLD, false);
-    let f_tall = make_font("Segoe UI", sc(28.0), 0, FW_BOLD, false);
+    let head_face = match name_font {
+        "serif" => "Georgia",
+        "mono" => "Consolas",
+        "display" => "Trebuchet MS",
+        _ => "Segoe UI",
+    };
+    let f_big = make_font(head_face, sc(38.0), 0, FW_BOLD, name_font == "mono");
+    let f_tall = make_font(head_face, sc(29.0), 0, FW_BOLD, name_font == "mono");
     let f_badge = make_font("Segoe UI", sc(22.0), 0, FW_BOLD, false);
     let f_body = make_font("Segoe UI", sc(22.0), 0, FW_SEMIBOLD, false);
     let f_semi = make_font("Segoe UI", sc(22.0), 0, FW_BOLD, false);
@@ -372,7 +384,8 @@ fn render_modern(lines: &[Line], logo: Option<&Logo>, cols: usize) -> Option<(Ve
     let logo_fit = logo.and_then(|l| l.raster().map(|b| fit(&b, l.w as usize, l.h as usize, paper)));
 
     let run = |draw: bool, pixels: &mut [u32]| -> i32 {
-        let mut y = sc(6.0);
+        // ~3.5 mm blank top margin inside the raster (combined with ESC J 24 = ~6.5 mm headroom)
+        let mut y = sc(28.0);
         for item in &items {
             match item {
                 Visual::Blank => {
@@ -682,7 +695,7 @@ mod tests {
             let s = Settings { codepage: cp.into(), ticket_style: "classic".into(), ..Settings::default() };
             let lines = sample_lines(2100);
             let totals = compute(&lines);
-            let pay = Payment { method: "cash".into(), tendered_cents: 3000, change_cents: 825, machine: None };
+            let pay = Payment { method: "cash".into(), tendered_cents: 3000, change_cents: 825, machine: None, splits: None };
             let shop = ShopInfo { name: "Óptica Ñandú".into(), footer: "¡Gracias! 5 € de descuento".into(), ..Default::default() };
             let v = TicketView {
                 shop: &shop,
@@ -702,6 +715,9 @@ mod tests {
                 customer: None,
                 training: false,
                 qr: None,
+                doc_title: "",
+                tax_label: "",
+                tax_note: "",
             };
             let preview = layout::ticket(&v, &s, true);
             let lg = logo();
@@ -730,7 +746,7 @@ mod tests {
             let s = Settings { columns: cols, ticket_style: "modern".into(), ..Settings::default() };
             let lines = sample_lines(2100);
             let totals = compute(&lines);
-            let pay = Payment { method: "card".into(), tendered_cents: totals.total_cents, change_cents: 0, machine: None };
+            let pay = Payment { method: "card".into(), tendered_cents: totals.total_cents, change_cents: 0, machine: None, splits: None };
             let shop = ShopInfo { name: "Mi Tienda Móvil".into(), nif: "B12345674".into(), email: "hola@ejemplo.es".into(), ..Default::default() };
             let v = TicketView {
                 shop: &shop,
@@ -750,6 +766,9 @@ mod tests {
                 customer: None,
                 training: false,
                 qr: None,
+                doc_title: "",
+                tax_label: "",
+                tax_note: "",
             };
             let preview = layout::ticket(&v, &s, true);
             let lg = logo();
@@ -823,7 +842,7 @@ mod tests {
     fn modern_copy_and_original_use_clean_raster_header_and_safe_thermal_density() {
         let lines = sample_lines(2100);
         let totals = compute(&lines);
-        let pay = Payment { method: "cash".into(), tendered_cents: 3000, change_cents: 825, machine: None };
+        let pay = Payment { method: "cash".into(), tendered_cents: 3000, change_cents: 825, machine: None, splits: None };
         let shop = ShopInfo {
             name: "Mi Tienda Móvil".into(),
             address: "Calle Mayor, 12\n17600 Figueres".into(),
@@ -855,6 +874,9 @@ mod tests {
                     customer: None,
                     training: false,
                     qr: None,
+                    doc_title: "",
+                    tax_label: "",
+                    tax_note: "",
                 };
                 let preview = layout::ticket(&v, &s, false);
                 let raw = document(&preview, None, &Opts::new(&s, !copy));
@@ -876,7 +898,9 @@ mod tests {
                     assert!(h.parse::<usize>().unwrap() <= MAX_BAND, "{rc}");
                 }
                 // Thermal safety: no horizontal pixel row may exceed 50% black dot density
-                let (bits, row, h) = render_modern(&preview, None, cols as usize).unwrap();
+                let (bits, row, h) = render_modern(&preview, None, cols as usize, "sans").unwrap();
+                // Top lead-in margin stays pure white so line 1 never clips on wake-up
+                assert!(bits[..20 * row].iter().all(|&b| b == 0), "expected blank top margin rows");
                 let max_dots = (0..h)
                     .map(|y| bits[y * row..(y + 1) * row].iter().map(|b| b.count_ones()).sum::<u32>())
                     .max()

@@ -40,6 +40,22 @@ export function parseMoney(input: string, max = MAX_PRICE): number | null {
 // Spanish VAT rates, general first; the core accepts anything 0-100 %
 export const VAT_RATES = [2100, 1000, 500, 400, 0];
 
+// Parses a comma-separated list of custom VAT rates (e.g. "21, 10, 5, 3.78, 0")
+// into basis points ([2100, 1000, 500, 378, 0]).
+export function parseVatRates(raw?: string): number[] {
+  if (!raw?.trim()) return VAT_RATES;
+  const out: number[] = [];
+  for (const part of raw.split(/[,;\s]+/)) {
+    const clean = part.replace('%', '').replace(',', '.').trim();
+    if (!clean) continue;
+    const n = Number(clean);
+    if (!Number.isFinite(n) || n < 0 || n > 100) continue;
+    const bp = Math.round(n * 100);
+    if (!out.includes(bp)) out.push(bp);
+  }
+  return out.length ? out : VAT_RATES;
+}
+
 export function rate(bp: number): string {
   return `${(bp / 100).toLocaleString('es-ES')}%`;
 }

@@ -214,6 +214,27 @@ pub struct Settings {
     pub split_card_machines: bool,
     // "modern" (smooth thermal graphics) or "classic" (raw printer text)
     pub ticket_style: String,
+    // custom shop name font on modern thermal receipts: "sans", "serif", "mono", "display"
+    pub ticket_font: String,
+    // optional default title for counter tickets (empty = standard)
+    pub ticket_custom_title: String,
+    // customizable ticket sections
+    pub ticket_show_title: bool,
+    pub ticket_show_items_count: bool,
+    pub ticket_show_payment: bool,
+    // A4 invoice design template, typography, brand accent color, and optional bank IBAN
+    pub bill_template: String,
+    pub bill_font: String,
+    pub bill_accent: String,
+    pub bill_iban: String,
+    // comma-separated Sale board columns ("" = auto/all enabled, "none" = hide)
+    pub board_columns: String,
+    // bank transfer payment button & full customization options
+    pub pay_transfer: bool,
+    pub tax_label: String,
+    pub custom_vat_rates: String,
+    pub show_stock: bool,
+    pub show_counter_desk: bool,
     // a printer chosen for one print only, never saved
     #[serde(skip)]
     pub one_off: Option<OneOff>,
@@ -338,6 +359,21 @@ impl Default for Settings {
             repair_show_legal: true,
             split_card_machines: true,
             ticket_style: "modern".into(),
+            ticket_font: "sans".into(),
+            ticket_custom_title: String::new(),
+            ticket_show_title: true,
+            ticket_show_items_count: true,
+            ticket_show_payment: true,
+            bill_template: "executive".into(),
+            bill_font: "sans".into(),
+            bill_accent: "#111111".into(),
+            bill_iban: String::new(),
+            board_columns: String::new(),
+            pay_transfer: true,
+            tax_label: "IVA".into(),
+            custom_vat_rates: "21, 10, 5, 4, 0".into(),
+            show_stock: true,
+            show_counter_desk: true,
             one_off: None,
         }
     }
@@ -435,6 +471,40 @@ impl Settings {
         self.ticket_header_note = self.ticket_header_note.trim().chars().take(200).collect();
         if !["modern", "classic"].contains(&self.ticket_style.as_str()) {
             self.ticket_style = "modern".into();
+        }
+        if !["sans", "serif", "mono", "display"].contains(&self.ticket_font.as_str()) {
+            self.ticket_font = "sans".into();
+        }
+        self.ticket_custom_title = self.ticket_custom_title.trim().chars().take(40).collect();
+        if !["executive", "minimal", "classic"].contains(&self.bill_template.as_str()) {
+            self.bill_template = "executive".into();
+        }
+        if !["sans", "serif", "mono", "editorial"].contains(&self.bill_font.as_str()) {
+            self.bill_font = "sans".into();
+        }
+        let acc = self.bill_accent.trim().to_lowercase();
+        let valid_hex = acc.len() == 7 && acc.starts_with('#') && acc[1..].chars().all(|c| c.is_ascii_hexdigit());
+        self.bill_accent = if valid_hex { acc } else { "#111111".into() };
+        self.bill_iban = self.bill_iban.trim().chars().take(120).collect();
+        if self.board_columns.trim() != "none" {
+            let valid = ["cash", "card", "bizum", "other", "recharge", "expense"];
+            let parts: Vec<&str> = self
+                .board_columns
+                .split(',')
+                .map(str::trim)
+                .filter(|x| valid.contains(x))
+                .collect();
+            self.board_columns = parts.join(",");
+        } else {
+            self.board_columns = "none".into();
+        }
+        self.tax_label = self.tax_label.trim().chars().take(16).collect();
+        if self.tax_label.is_empty() {
+            self.tax_label = "IVA".into();
+        }
+        self.custom_vat_rates = self.custom_vat_rates.trim().chars().take(80).collect();
+        if self.custom_vat_rates.is_empty() {
+            self.custom_vat_rates = "21, 10, 5, 4, 0".into();
         }
         self
     }

@@ -366,7 +366,7 @@ pub fn create(conn: &mut Connection, user: &SessionUser, s: &Settings, n: &NewRe
             repair_id: Some(id),
             ..SaleLine::default()
         };
-        let pay = n.payment.clone().unwrap_or(PaymentIn { method: "cash".into(), tendered_cents: None, machine: None });
+        let pay = n.payment.clone().unwrap_or(PaymentIn { method: "cash".into(), tendered_cents: None, machine: None, splits: None });
         let sale = tickets::check(s, vec![line], &pay, &SaleOpts::default())?;
         let ticket = tickets::write_sale(&tx, user, s, sale, request, n.clock_ok)?;
         tx.execute("UPDATE repairs SET deposit_ticket = ?1 WHERE id = ?2", params![ticket, id])?;
@@ -759,7 +759,7 @@ mod tests {
     }
 
     fn cash() -> PaymentIn {
-        PaymentIn { method: "cash".into(), tendered_cents: None, machine: None }
+        PaymentIn { method: "cash".into(), tendered_cents: None, machine: None, splits: None }
     }
 
     // what Venta sends for "Entregar y cobrar"
@@ -873,7 +873,7 @@ mod tests {
         // money taken cannot be left behind by a cancellation
         assert_eq!(cancel(&mut conn, r.id, "Ana", "error").unwrap_err().0, "E_REPAIR_DEPOSIT");
         // a return of the deposit gives it back
-        let back = RefundIn { id: t.id, lines: vec![RefundLine { line_id: t.lines[0].id.unwrap(), qty: 1 }], method: "cash".into(), reason: String::new(), clock_ok: false };
+        let back = RefundIn { id: t.id, lines: vec![RefundLine { line_id: t.lines[0].id.unwrap(), qty: 1 }], method: "cash".into(), reason: String::new(), clock_ok: false, restock: true, client_id: None };
         let refund = tickets::refund(&mut conn, &user, &s, &back).unwrap();
         assert_eq!(refund.lines[0].repair_id, Some(r.id));
         let r = load(&conn, r.id).unwrap();

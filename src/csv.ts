@@ -6,6 +6,11 @@ export interface ProductIn {
   priceCents: number;
   vatBp?: number;
   barcode?: string;
+  stockQty?: number;
+  minStock?: number;
+  costCents?: number;
+  category?: string;
+  unit?: string;
 }
 
 export function parseCsv(text: string): string[][] {
@@ -78,11 +83,16 @@ export function toProducts(rows: string[][]): { rows: ProductIn[]; skipped: numb
   let iPrice = prices[0]?.i ?? -1;
   const net = prices[0]?.s.net ?? false;
   let iVat = find((h) => /iva|vat|impuesto|tax/.test(h) && priceScore(h) === null);
+  let iStock = find((h) => /\bstock\b|existencia|cantidad|\bqty\b|unidades/.test(h) && !/min/.test(h));
+  let iMinStock = find((h) => /stock\s*min|min\s*stock|minimo|min_stock/.test(h));
+  let iCost = find((h) => /coste|costo|\bcost|compra|purchase|mayorista/.test(h));
+  let iCat = find((h) => /categor|familia|grupo|group/.test(h));
+  let iUnit = find((h) => /\bunidad\b|\bunit\b/.test(h));
   const codes = head.map((h, i) => ({ h, i })).filter((x) => isCode(x.h) && x.i !== iName && x.i !== iPrice);
   let iCode = (codes.find((x) => /ean|barras|barcode/.test(x.h)) ?? codes[0])?.i ?? -1;
   let body = rows.slice(1);
   if (iName < 0 || iPrice < 0) {
-    [iName, iPrice, iVat, iCode] = [0, 1, -1, -1];
+    [iName, iPrice, iVat, iCode, iStock, iMinStock, iCost, iCat, iUnit] = [0, 1, -1, -1, -1, -1, -1, -1, -1];
     body = rows;
   }
   const out: ProductIn[] = [];
@@ -99,8 +109,22 @@ export function toProducts(rows: string[][]): { rows: ProductIn[]; skipped: numb
     const p: ProductIn = { name: name.slice(0, 120), priceCents: price };
     if (rate !== null) p.vatBp = rate;
     if (iCode >= 0) p.barcode = (r[iCode] ?? '').trim().slice(0, 40);
+    if (iStock >= 0 && (r[iStock] ?? '').trim() !== '') {
+      const sq = Number((r[iStock] ?? '').replace(',', '.').trim());
+      if (Number.isFinite(sq)) p.stockQty = Math.round(sq);
+    }
+    if (iMinStock >= 0 && (r[iMinStock] ?? '').trim() !== '') {
+      const ms = Number((r[iMinStock] ?? '').replace(',', '.').trim());
+      if (Number.isFinite(ms) && ms >= 0) p.minStock = Math.round(ms);
+    }
+    if (iCost >= 0 && (r[iCost] ?? '').trim() !== '') {
+      const cc = parseMoney(r[iCost] ?? '');
+      if (cc !== null && cc >= 0) p.costCents = cc;
+    }
+    if (iCat >= 0 && (r[iCat] ?? '').trim() !== '') p.category = (r[iCat] ?? '').trim().slice(0, 40);
+    if (iUnit >= 0 && (r[iUnit] ?? '').trim() !== '') p.unit = (r[iUnit] ?? '').trim().slice(0, 16);
     out.push(p);
   }
-  const columns = [iName, iPrice, iVat, iCode].filter((i) => i >= 0 && body !== rows).map((i) => rows[0][i]);
+  const columns = [iName, iPrice, iVat, iCode, iStock, iMinStock, iCost, iCat, iUnit].filter((i) => i >= 0 && body !== rows).map((i) => rows[0][i]);
   return { rows: out, skipped, columns };
 }

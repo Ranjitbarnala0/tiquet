@@ -25,12 +25,14 @@ interface Props {
 export function RefundModal({ ticket, settings, logo, onClose, onDone, onSetupPrinter }: Props) {
   const toast = useToast();
   const [qty, setQty] = useState<Record<number, number>>({});
-  const [method, setMethod] = useState<Method>(ticket.payment.method);
+  const [method, setMethod] = useState<Method>(ticket.payment.method === 'mixed' ? 'cash' : ticket.payment.method);
   const [reason, setReason] = useState('');
+  const [restock, setRestock] = useState(true);
   const [preview, setPreview] = useState<RefundPreview | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [clock, setClock] = useState<{ last: string; print: boolean } | null>(null);
+  const clientId = useRef(crypto.randomUUID?.() ?? `rf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
   const seq = useRef(0);
   const noPrinter = !printerLabel(settings);
 
@@ -44,7 +46,7 @@ export function RefundModal({ ticket, settings, logo, onClose, onDone, onSetupPr
   );
   const amount = ticket.lines.reduce((a, l) => a + (l.id !== undefined ? (qty[l.id] ?? 0) * l.unitCents : 0), 0);
   const anyLeft = ticket.lines.some((l) => l.id !== undefined && left(l.id) > 0);
-  const args = useMemo(() => ({ id: ticket.id, lines: picked, method, reason: reason.trim() }), [ticket.id, picked, method, reason]);
+  const args = useMemo(() => ({ id: ticket.id, lines: picked, method, reason: reason.trim(), restock, clientId: clientId.current }), [ticket.id, picked, method, reason, restock]);
 
   useEffect(() => {
     const n = ++seq.current;
@@ -188,9 +190,14 @@ export function RefundModal({ ticket, settings, logo, onClose, onDone, onSetupPr
                 { value: 'cash', label: tr('Efectivo', 'Cash') },
                 { value: 'card', label: tr('Tarjeta', 'Card') },
                 { value: 'bizum', label: 'Bizum' },
+                { value: 'transfer', label: tr('Transferencia', 'Transfer') },
               ]}
             />
           </Field>
+          <label className="bill-check">
+            <input type="checkbox" checked={restock} onChange={(e) => setRestock(e.target.checked)} />
+            {tr('Reponer unidades en stock (si el producto controla stock)', 'Restock returned items (if stock tracking is on)')}
+          </label>
           <Field label={tr('Motivo (sale en el ticket)', 'Reason (printed on the ticket)')}>
             <input
               value={reason}

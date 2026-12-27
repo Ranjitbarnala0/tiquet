@@ -269,6 +269,15 @@ export function Reports({ settings }: { settings: Settings }) {
               <span>{tr('Queda', 'Left')}</span>
               <b>{eur(sum.day.netCents)}</b>
             </div>
+            {(sum.costCents ?? 0) > 0 && (
+              <div className="stat">
+                <span>{tr('Coste / Margen', 'Cost / Margin')}</span>
+                <b>{eur(sum.marginCents ?? (sum.totalCents - (sum.costCents ?? 0)))}</b>
+                <small>
+                  {tr('Coste', 'Cost')}: {eur(sum.costCents ?? 0)}
+                </small>
+              </div>
+            )}
           </div>
 
           {sum.tickets === 0 && sum.refunds === 0 ? (

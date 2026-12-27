@@ -207,7 +207,7 @@ pub fn serve(host: Arc<dyn Host>, addr: &str) -> Result<Running> {
         stopping: AtomicBool::new(false),
     });
     restore_tokens(&shared);
-    let threads = (0..4)
+    let threads = (0..8)
         .map(|_| {
             let (server, shared) = (server.clone(), shared.clone());
             std::thread::spawn(move || loop {
@@ -249,10 +249,14 @@ fn header(req: &tiny_http::Request, name: &'static str) -> Option<String> {
 
 fn reply(req: tiny_http::Request, code: u16, body: Value) {
     let ct = tiny_http::Header::from_bytes("Content-Type", "application/json").expect("header");
+    let nosniff = tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").expect("header");
+    let nocache = tiny_http::Header::from_bytes("Cache-Control", "no-store").expect("header");
     let _ = req.respond(
         tiny_http::Response::from_string(body.to_string())
             .with_status_code(code)
-            .with_header(ct),
+            .with_header(ct)
+            .with_header(nosniff)
+            .with_header(nocache),
     );
 }
 
@@ -288,6 +292,11 @@ fn answer(shared: &Shared, mut req: tiny_http::Request) {
     let Some(cmd) = url.strip_prefix("/api/").map(str::to_string) else {
         return reply(req, 404, json!({ "error": "E_NOT_FOUND" }));
     };
+    if let Some(cl) = header(&req, "Content-Length").and_then(|v| v.parse::<u64>().ok()) {
+        if cl > MOST {
+            return reply(req, 413, json!({ "error": "E_TOO_LARGE" }));
+        }
+    }
     let mut body = String::new();
     if req
         .as_reader()
@@ -311,7 +320,11 @@ fn answer(shared: &Shared, mut req: tiny_http::Request) {
         .chars()
         .take(60)
         .collect();
-    let device = header(&req, "X-Tiquet-Device")
+    let device_hdr = header(&req, "X-Tiquet-Device");
+    if device_hdr.as_ref().is_some_and(|d| d.len() > 8192) {
+        return reply(req, 400, json!({ "error": "E_ARGS" }));
+    }
+    let device = device_hdr
         .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
         .and_then(|d| serde_json::from_slice::<Map<String, Value>>(&d).ok());
     let known = token
@@ -346,6 +359,11 @@ fn answer(shared: &Shared, mut req: tiny_http::Request) {
             clients.remove(t);
         }
         let t = new_token();
+        if clients.len() >= 128 {
+            if let Some(oldest) = clients.iter().min_by(|a, b| a.1.seen.cmp(&b.1.seen)).map(|(k, _)| k.clone()) {
+                clients.remove(&oldest);
+            }
+        }
         clients.insert(
             t.clone(),
             Client {
@@ -496,6 +514,7 @@ pub fn local(cmd: &str) -> bool {
         || cmd.starts_with("printers.")
         || cmd.starts_with("lan.")
         || cmd.starts_with("license.")
+        || cmd.starts_with("partners.")
 }
 
 fn pc_name() -> String {

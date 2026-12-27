@@ -1,7 +1,7 @@
 /* The shell: a dark rail with the few places there are, the rest beside it */
 .shell {
   display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
+  grid-template-columns: 116px minmax(0, 1fr);
   height: 100%;
 }
 
@@ -43,18 +43,41 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-  padding: 11px 0 9px;
+  align-self: center;
+  width: 82px;
+  gap: 4px;
+  padding: 8px 4px 7px;
   border: 0;
   border-radius: 14px;
   background: transparent;
   color: var(--rail-ink);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   transition:
     background 0.12s,
     color 0.12s;
+}
+
+.rail-nav button.rail-upgrade {
+  width: 92px;
+  margin-top: 6px;
+  padding: 7px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 10.5px;
+  font-weight: 600;
+  gap: 3px;
+  line-height: 1.15;
+  text-align: center;
+}
+
+.rail-nav button.rail-upgrade:hover {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fde68a;
 }
 
 .rail-nav button:hover {
@@ -267,6 +290,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  contain: layout style;
   border: 1px solid var(--line);
   border-top: 3px solid var(--line-2);
   border-radius: 16px;
@@ -2145,4 +2169,165 @@ button.day-stat.on {
 .ticket-row.voided .ticket-row-side b {
   text-decoration: line-through;
   color: var(--faint);
+}
+
+/* Smart Lower-Board Dock on Venta */
+.desk-dock {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.desk-dock.compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.desk-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+
+.desk-card-head b {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 650;
+}
+
+.desk-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.desk-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.desk-stat:hover {
+  border-color: var(--accent);
+}
+
+.desk-stat.warn {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.desk-stat.ok {
+  background: var(--cash-soft);
+  border-color: var(--cash);
+  color: var(--cash);
+}
+
+.desk-mini-stats {
+  flex: none;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.desk-mini-stats button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+/* Search dropdown stock pill */
+.opt-stock {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--cash-soft);
+  color: var(--cash);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.opt-stock.low {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+/* Quick discount bar inside till */
+.discount-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 2px 2px 0;
+  color: var(--muted);
+}
+
+.discount-bar button {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.discount-bar button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.discount-custom {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.discount-custom input {
+  width: 58px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+  text-align: right;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+}
+
+.discount-custom button.ok {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+  display: grid;
+  place-items: center;
+  padding: 0 6px;
+}
+
+@media (max-width: 1080px) {
+  .desk-dock {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

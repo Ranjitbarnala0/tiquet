@@ -96,6 +96,17 @@ pub fn open(conn: &Connection, by: &str, float_cents: i64) -> Result<Session> {
 }
 
 pub fn add_move(conn: &Connection, by: &str, cents: i64, reason: &str) -> Result<()> {
+    add_move_id(conn, by, cents, reason, None)
+}
+
+pub fn add_move_id(conn: &Connection, by: &str, cents: i64, reason: &str, client_id: Option<&str>) -> Result<()> {
+    let cid = client_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(id) = cid {
+        let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM cash_moves WHERE client_id = ?1)", [id], |r| r.get(0))?;
+        if exists {
+            return Ok(());
+        }
+    }
     let Some(s) = open_session(conn)? else {
         return fail("E_CASH_CLOSED");
     };
@@ -107,8 +118,8 @@ pub fn add_move(conn: &Connection, by: &str, cents: i64, reason: &str) -> Result
         return fail("E_INVALID:amount");
     }
     conn.execute(
-        "INSERT INTO cash_moves (session_id, at, by_name, cents, reason) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![s.id, now(), by, cents, reason],
+        "INSERT INTO cash_moves (session_id, at, by_name, cents, reason, client_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![s.id, now(), by, cents, reason, cid],
     )?;
     Ok(())
 }
@@ -116,8 +127,8 @@ pub fn add_move(conn: &Connection, by: &str, cents: i64, reason: &str) -> Result
 // what the drawer should hold for a session, up to `until` (now while open)
 fn figures(conn: &Connection, s: &Session, until: &str) -> Result<(Vec<Move>, i64)> {
     let cash: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(total_cents), 0) FROM tickets
-         WHERE payment_method = 'cash' AND voided_at IS NULL AND training = 0 AND issued_at >= ?1 AND issued_at <= ?2",
+        "SELECT COALESCE(SUM(CASE payment_method WHEN 'cash' THEN total_cents WHEN 'mixed' THEN split_cash_cents ELSE 0 END), 0) FROM tickets
+         WHERE voided_at IS NULL AND training = 0 AND issued_at >= ?1 AND issued_at <= ?2",
         params![s.opened_at, until],
         |r| r.get(0),
     )?;
@@ -183,7 +194,7 @@ mod tests {
         assert_eq!(open(&conn, "Ana", 0).unwrap_err().0, "E_CASH_OPEN");
         let user = SessionUser { id: 1, name: "Ana".into(), role: "admin".into() };
         let line = SaleLine { name: "Cable".into(), qty: 1, unit_cents: 690, vat_bp: 2100, ..SaleLine::default() };
-        let pay = |m: &str| PaymentIn { method: m.into(), tendered_cents: None, machine: None };
+        let pay = |m: &str| PaymentIn { method: m.into(), tendered_cents: None, machine: None, splits: None };
         finalize(&mut conn, &user, &Settings::default(), vec![line.clone()], &pay("cash")).unwrap();
         finalize(&mut conn, &user, &Settings::default(), vec![line.clone()], &pay("card")).unwrap();
         finalize(&mut conn, &user, &Settings { training: true, ..Settings::default() }, vec![line], &pay("cash")).unwrap();

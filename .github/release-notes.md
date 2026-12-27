@@ -1,10 +1,17 @@
-Download `Tiquet_1.14.3_x64-setup.exe` below and run it. Runs on Windows 10 and 11 (64-bit) and needs no administrator rights. Built and tested on a clean GitHub Windows machine, not on a developer's PC.
+Download `Tiquet_1.15.0_x64-setup.exe` below and run it. Runs on Windows 10 and 11 (64-bit) and needs no administrator rights. Built and tested on a clean GitHub Windows machine, not on a developer's PC.
 
 The installer is not code-signed yet: if Windows says "Windows protected your PC", click **More info** and then **Run anyway**.
 
 **Upgrading:** from 1.8.2 or later there is nothing to do, Tiquet updates itself when the till is free. **From 1.3 to 1.8.1:** Tiquet offers this version by itself; press **Actualizar ahora** once. **From 1.0, 1.1 or 1.2:** run this installer once over the old version. The database upgrades itself on first start, after a copy of it is kept.
 
-New in 1.14.3: **fixed reprint/copy gibberish on 58 mm thermal printers, dark crisp ink with thermal-safe dividers, and full codebase audit fixes.**
+New in 1.15.0: **luxury A4 invoice designs, stock management, full billing flexibility, and thermal printing polish.**
+
+- **Luxury A4 invoice designs (black-and-white by default) & custom receipt typography.** Three clean A4 bill templates (**Editorial Suizo**, **Atelier Clásico**, **Contemporáneo**), optional brand accent color, four A4 fonts (`Sans`, `Editorial`, `Serif`, `Mono`), optional IBAN/payment footer, cleaner single-page layout (no unnecessary time or "Página 1 de 1"), custom shop-name fonts on thermal tickets, and an automatic top-margin paper feed (`ESC J` + blank lead margin) so the first line never clips on thermal printers.
+- **Inventory / Stock management & margin tracking.** New dedicated **Stock** screen with low-stock indicator, quick stock adjustments (`+1`/`-1`), stock movement history, CSV export, optional cost/category/unit fields on products, automatic restock option on returns, and gross margin summaries in **Informes**.
+- **Full freedom on bills, tickets, taxes, and customers.** Free-form foreign/custom customer ID documents (NIE, passport, VAT ID, etc.), saved customer directory, editable invoice dates and numbers, 3-way VAT mode (included, excluded, or hidden) with custom decimal tax rates, custom document titles & per-ticket VAT overrides in checkout (`F12`), quick discounts, and transfer + mixed split payments.
+- **Customisable workspace, auto-detect printers & faster updates.** Toggle individual board columns and screens in **Ajustes**, automatic printer detection with manual fallback, practice-mode isolation, disk-cached automatic updates on restart, integrated partner slots with per-account ad controls, and multi-PC LAN/SQLite performance and security hardening.
+
+Also in 1.14.3: **fixed reprint/copy gibberish on 58 mm thermal printers, dark crisp ink with thermal-safe dividers, and full codebase audit fixes.**
 
 - **Fixed Copy / Reprint gibberish on 58 mm thermal printers.** Pure raster receipts now use a minimal clean ESC/POS raster header (`ESC @` + `ESC a 0` + `ESC J 0`, removing text-mode `ESC 2` / codepage commands before `GS v 0`) and safe 24-dot-row raster bands (`1,152` bytes/band on 58 mm) so reprinting copies, card receipts, repair receipts, and Z-reports never dump raw bytes as text.
 - **Crisp dark ink and complete borders on 58 mm & 80 mm rolls.** Switched 203-dpi thermal typography to hinted 1-bit rendering (`NONANTIALIASED_QUALITY`) with heavier weights so small text and decimal figures print solid and sharp without broken strokes. Replaced solid full-width black fills and lines with thermal-safe geometric dashed rules, framed titles, and a symmetric **TOTAL** card staying under 46% black dots per row—eliminating faded badges and vanished horizontal rules on 58 mm print heads.
