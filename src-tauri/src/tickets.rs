@@ -242,6 +242,8 @@ pub struct ShopInfo {
     pub show_payment: Option<bool>,
     pub custom_title: String,
     pub ticket_font: String,
+    // print only shop name (no NIF, legal name, address, phone, email, website, logo)
+    pub name_only: bool,
 }
 
 impl Default for ShopInfo {
@@ -274,6 +276,7 @@ impl Default for ShopInfo {
             show_payment: None,
             custom_title: String::new(),
             ticket_font: String::new(),
+            name_only: false,
         }
     }
 }
@@ -352,6 +355,7 @@ impl ShopInfo {
             show_payment: Some(s.ticket_show_payment),
             custom_title: s.ticket_custom_title.clone(),
             ticket_font: s.ticket_font.clone(),
+            name_only: if for_bill { s.invoice_name_only } else { s.ticket_name_only },
         }
     }
 }
@@ -757,6 +761,8 @@ pub struct SaleOpts {
     pub tax_label: Option<String>,
     pub tax_note: Option<String>,
     pub vat_view: Option<VatView>,
+    // hide shop NIF, legal name, address, phone, email, website and logo
+    pub shop_name_only: Option<bool>,
     // the corrected ticket may be from another day: only the owner, and only
     // while VERI*FACTU is off; never taken from the request
     #[serde(skip)]
@@ -944,6 +950,7 @@ struct NewTicket<'a> {
     doc_title: &'a str,
     tax_label: &'a str,
     tax_note: &'a str,
+    shop_name_only: Option<bool>,
 }
 
 // The ticket row goes in open (sealed = 0); its lines and VAT rows follow and
@@ -952,7 +959,12 @@ struct NewTicket<'a> {
 fn insert(tx: &Connection, user: &SessionUser, s: &Settings, t: &NewTicket) -> Result<i64> {
     let fiscal = t.customer.is_some_and(Customer::is_fiscal);
     let is_bill = t.bill || fiscal;
-    let mut shop = ShopInfo { logo: settings::logo_id(tx)?, ..ShopInfo::from_settings_for(s, is_bill) };
+    let name_only = t.shop_name_only.unwrap_or(if is_bill { s.invoice_name_only } else { s.ticket_name_only });
+    let mut shop = ShopInfo {
+        logo: if name_only { 0 } else { settings::logo_id(tx)? },
+        name_only,
+        ..ShopInfo::from_settings_for(s, is_bill)
+    };
     let view = t.vat.unwrap_or(if fiscal { VatView::Full } else { VatView::of(s) });
     shop.vat = Some(view);
     shop.show_vat = Some(view == VatView::Full);
@@ -1093,6 +1105,7 @@ pub struct Checked {
     doc_title: String,
     tax_label: String,
     tax_note: String,
+    shop_name_only: Option<bool>,
 }
 
 // free text keeps its line breaks, not its runs of blank space: at most 6
@@ -1144,8 +1157,9 @@ pub fn check(s: &Settings, lines: Vec<SaleLine>, pay: &PaymentIn, opts: &SaleOpt
     let customer = opts.customer.as_ref().map(|c| c.checked_for(over_retail || over_service, vf_prod)).transpose()?.flatten();
     let fiscal = customer.as_ref().is_some_and(Customer::is_fiscal);
     let is_bill = opts.bill || fiscal;
-    // a full fiscal invoice made out to a customer names the issuer's NIF
-    if fiscal && ShopInfo::from_settings_for(s, is_bill).nif.trim().is_empty() {
+    let name_only = opts.shop_name_only.unwrap_or(if is_bill { s.invoice_name_only } else { s.ticket_name_only });
+    // a full fiscal invoice made out to a customer names the issuer's NIF (unless name-only / albarán)
+    if fiscal && !name_only && ShopInfo::from_settings_for(s, is_bill).nif.trim().is_empty() {
         return fail("E_SHOP_NIF");
     }
     if !fiscal && over_retail {
@@ -1159,14 +1173,14 @@ pub fn check(s: &Settings, lines: Vec<SaleLine>, pay: &PaymentIn, opts: &SaleOpt
     let doc_title: String = opts.doc_title.as_deref().unwrap_or_default().trim().chars().take(48).collect();
     let tax_label: String = opts.tax_label.as_deref().unwrap_or_default().trim().chars().take(16).collect();
     let tax_note: String = opts.tax_note.as_deref().unwrap_or_default().trim().chars().take(200).collect();
-    Ok(Checked { lines, totals, payment, customer, bill: opts.bill, replaces: opts.replaces, at: custom_at, vat, note, custom_number, doc_title, tax_label, tax_note })
+    Ok(Checked { lines, totals, payment, customer, bill: opts.bill, replaces: opts.replaces, at: custom_at, vat, note, custom_number, doc_title, tax_label, tax_note, shop_name_only: Some(name_only) })
 }
 
 // Writes a checked sale. The caller holds an IMMEDIATE transaction, which
 // takes the write lock before MAX(seq) is read, so two instances can never
 // hand out the same number.
 pub fn write_sale(tx: &Connection, user: &SessionUser, s: &Settings, c: Checked, sale_id: Option<&str>, clock_ok: bool) -> Result<i64> {
-    let Checked { mut lines, totals, payment, customer, bill, replaces, at, vat, note, custom_number, doc_title, tax_label, tax_note } = c;
+    let Checked { mut lines, totals, payment, customer, bill, replaces, at, vat, note, custom_number, doc_title, tax_label, tax_note, shop_name_only } = c;
     // a cart can outlive its products (restored backup, another database);
     // such lines are sold as free items rather than failing the sale. Known
     // ones note the catalogue price, so a price changed at the till shows.
@@ -1201,6 +1215,7 @@ pub fn write_sale(tx: &Connection, user: &SessionUser, s: &Settings, c: Checked,
         doc_title: &doc_title,
         tax_label: &tax_label,
         tax_note: &tax_note,
+        shop_name_only,
     };
     insert(tx, user, s, &t)
 }
@@ -1410,6 +1425,7 @@ pub fn refund(conn: &mut Connection, user: &SessionUser, s: &Settings, a: &Refun
         doc_title: &plan.original.doc_title,
         tax_label: &plan.original.tax_label,
         tax_note: "",
+        shop_name_only: Some(plan.original.shop.name_only),
     };
     let id = insert(&tx, user, s, &t)?;
     if a.restock && !plan.original.training {
@@ -2505,5 +2521,25 @@ mod tests {
         // Thermal receipt shows mixed split breakdown
         let txt = crate::layout::plain(&crate::layout::record(&t, &s, false, false), 48);
         assert!(txt.contains("Pago mixto") && txt.contains("Efectivo") && txt.contains("Transferencia"), "{txt}");
+    }
+
+    #[test]
+    fn albaran_name_only_persists_for_reprints() {
+        let (mut conn, user, s) = setup();
+        let pay = PaymentIn { method: "cash".into(), tendered_cents: Some(1000), machine: None, splits: None };
+        let opts = SaleOpts {
+            doc_title: Some("ALBARÁN".into()),
+            shop_name_only: Some(true),
+            vat_view: Some(VatView::None),
+            ..SaleOpts::default()
+        };
+        let (rec, dup) = sell(&mut conn, &user, &s, vec![line("Cable", 1, 1000)], &pay, &opts).unwrap();
+        assert!(!dup);
+        assert!(rec.shop.name_only);
+        assert_eq!(rec.shop.logo, 0);
+        assert_eq!(rec.doc_title, "ALBARÁN");
+        let reloaded = load(&conn, rec.id).unwrap();
+        assert!(reloaded.shop.name_only);
+        assert_eq!(reloaded.doc_title, "ALBARÁN");
     }
 }

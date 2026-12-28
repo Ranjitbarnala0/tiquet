@@ -222,6 +222,10 @@ pub struct Settings {
     pub ticket_show_title: bool,
     pub ticket_show_items_count: bool,
     pub ticket_show_payment: bool,
+    // hide all shop details (NIF, legal name, address, phone, email, logo) and print shop name only
+    pub ticket_name_only: bool,
+    pub invoice_name_only: bool,
+    pub repair_name_only: bool,
     // A4 invoice design template, typography, brand accent color, and optional bank IBAN
     pub bill_template: String,
     pub bill_font: String,
@@ -364,6 +368,9 @@ impl Default for Settings {
             ticket_show_title: true,
             ticket_show_items_count: true,
             ticket_show_payment: true,
+            ticket_name_only: false,
+            invoice_name_only: false,
+            repair_name_only: false,
             bill_template: "executive".into(),
             bill_font: "sans".into(),
             bill_accent: "#111111".into(),

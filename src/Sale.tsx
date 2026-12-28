@@ -6,6 +6,7 @@ import {
   CornerDownLeft,
   CreditCard,
   Eye,
+  FileText,
   History,
   Minus,
   Package,
@@ -487,6 +488,19 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
   const [wantBill, setWantBill] = useState(false);
   const [saleVatView, setSaleVatView] = useState<'' | 'full' | 'note' | 'none'>('');
   const [saleDocTitle, setSaleDocTitle] = useState('');
+  const [saleNameOnly, setSaleNameOnly] = useState(!!settings.ticketNameOnly);
+  const isAlbaran = saleNameOnly && saleDocTitle.trim().toUpperCase().replace('Á', 'A') === 'ALBARAN';
+  const toggleAlbaran = () => {
+    if (isAlbaran) {
+      setSaleNameOnly(!!settings.ticketNameOnly);
+      setSaleDocTitle('');
+      if (saleVatView === 'none') setSaleVatView('');
+    } else {
+      setSaleNameOnly(true);
+      setSaleDocTitle('ALBARÁN');
+      if (settings.verifactu === 'off') setSaleVatView('none');
+    }
+  };
   const [customer, setCustomer] = useState<Customer>({ name: '', docType: 'DNI/NIE', nif: '', address: '', phone: '', email: '' });
   const [known, setKnown] = useState<KnownCustomer[]>([]);
   const [suggest, setSuggest] = useState(false);
@@ -679,6 +693,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
     bill: isBillSale || undefined,
     vatView: saleVatView || undefined,
     docTitle: saleDocTitle.trim() || undefined,
+    shopNameOnly: saleNameOnly,
     replaces: fixing?.id,
   });
 
@@ -931,6 +946,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
     setSel(null);
     setSaleVatView('');
     setSaleDocTitle('');
+    setSaleNameOnly(!!settings.ticketNameOnly);
     // brings back exactly what was cleared, ahead of anything added since
     const back = () => setLines((cur) => [...cleared, ...cur.filter((l) => !cleared.some((c) => c.key === l.key))]);
     toast.info(tr('Ticket vaciado', 'Ticket cleared'), { action: { label: tr('Deshacer', 'Undo'), run: back } });
@@ -1119,6 +1135,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
         bill: isBillSale || overLimit || undefined,
         vatView: saleVatView || undefined,
         docTitle: saleDocTitle.trim() || undefined,
+        shopNameOnly: saleNameOnly,
         format: billA4 ? 'a4' : undefined,
         replaces: fixing?.id,
       });
@@ -1157,6 +1174,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
       setWantBill(false);
       setSaleVatView('');
       setSaleDocTitle('');
+      setSaleNameOnly(!!settings.ticketNameOnly);
       setCustomer({ name: '', docType: 'DNI/NIE', nif: '', address: '', phone: '', email: '' });
       setLast({ ticket: r.ticket, printed: r.printed });
       if (fixing) toast.ok(`${fixing.number} ${tr('corregida', 'corrected')}: ${r.ticket.number}`);
@@ -1811,27 +1829,40 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
             </button>
           )}
 
-          {lines.length > 0 && !hiddenSections?.has('invoices') && (
+          {lines.length > 0 && (
             <div className="till-client-row">
+              {!hiddenSections?.has('invoices') && (
+                <button
+                  type="button"
+                  className={`client-chip${hasCustomer || billA4 || wantBill ? ' on' : ''}`}
+                  onMouseDown={keep}
+                  onClick={() => openPay(method, true)}
+                  disabled={busy}
+                  title={tr('Añadir datos del cliente o emitir factura', 'Add customer details or issue an invoice')}
+                >
+                  <UserRound size={15} />
+                  <span>
+                    {hasCustomer
+                      ? [customer.name.trim(), customer.nif.trim() || customer.phone?.trim()].filter(Boolean).join(' · ')
+                      : wantBill || billA4
+                        ? tr('Factura (empresa fiscal)', 'Invoice (billing company)')
+                        : tr('Cliente / Factura (opcional)', 'Customer / Invoice (optional)')}
+                    {billA4 && ' · A4'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
-                className={`client-chip${hasCustomer || billA4 || wantBill ? ' on' : ''}`}
+                className={`client-chip${isAlbaran ? ' on' : ''}`}
                 onMouseDown={keep}
-                onClick={() => openPay(method, true)}
+                onClick={toggleAlbaran}
                 disabled={busy}
-                title={tr('Añadir datos del cliente o emitir factura', 'Add customer details or issue an invoice')}
+                title={tr('Albarán: solo nombre de la tienda, sin datos fiscales ni de contacto', 'Delivery note: shop name only, no tax or contact details')}
               >
-                <UserRound size={15} />
-                <span>
-                  {hasCustomer
-                    ? [customer.name.trim(), customer.nif.trim() || customer.phone?.trim()].filter(Boolean).join(' · ')
-                    : wantBill || billA4
-                      ? tr('Factura (empresa fiscal)', 'Invoice (billing company)')
-                      : tr('Cliente / Factura (opcional)', 'Customer / Invoice (optional)')}
-                  {billA4 && ' · A4'}
-                </span>
+                <FileText size={15} />
+                <span>{tr('Albarán', 'Albarán')}</span>
               </button>
-              {(hasCustomer || billA4 || wantBill) && (
+              {(hasCustomer || billA4 || wantBill) && !hiddenSections?.has('invoices') && (
                 <button
                   type="button"
                   className="icon-btn sm"
@@ -2180,8 +2211,22 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
                   value={saleDocTitle}
                   onChange={(e) => setSaleDocTitle(e.target.value)}
                   maxLength={40}
-                  placeholder={tr('Título opcional (Ticket, Recibo, Nota…)', 'Optional title (Ticket, Receipt, Note…)')}
+                  placeholder={tr('Título opcional (Ticket, Recibo, Albarán, Nota…)', 'Optional title (Ticket, Receipt, Albarán, Note…)')}
                 />
+                <div className="row-gap">
+                  <button
+                    type="button"
+                    className={`btn sm${isAlbaran ? ' btn-primary' : ''}`}
+                    onMouseDown={keep}
+                    onClick={toggleAlbaran}
+                  >
+                    {tr('Albarán (solo nombre)', 'Albarán (name only)')}
+                  </button>
+                </div>
+                <label className="bill-check">
+                  <input type="checkbox" checked={saleNameOnly} onChange={(e) => setSaleNameOnly(e.target.checked)} />
+                  {tr('Solo nombre de la tienda (sin NIF, dirección, teléfono ni logo)', 'Shop name only (no NIF, address, phone or logo)')}
+                </label>
               </div>
             </div>
             <div className="pay-actions">

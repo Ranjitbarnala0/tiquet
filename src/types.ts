@@ -230,6 +230,9 @@ export interface Settings {
   ticketShowTitle?: boolean;
   ticketShowItemsCount?: boolean;
   ticketShowPayment?: boolean;
+  ticketNameOnly?: boolean;
+  invoiceNameOnly?: boolean;
+  repairNameOnly?: boolean;
   billTemplate?: string;
   billFont?: 'sans' | 'serif' | 'mono' | 'editorial';
   billAccent?: string;
@@ -432,7 +435,7 @@ export interface TicketRecord {
   taxLabel?: string;
   taxNote?: string;
   // as it was issued; `vat` says how much of the VAT its paper shows
-  shop: { vat?: 'full' | 'note' | 'none' | null };
+  shop: { vat?: 'full' | 'note' | 'none' | null; nameOnly?: boolean };
 }
 
 export interface RefundPreview {

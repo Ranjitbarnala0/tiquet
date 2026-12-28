@@ -1343,6 +1343,8 @@ struct PreviewIn {
     tax_note: Option<String>,
     #[serde(default)]
     vat_view: Option<VatView>,
+    #[serde(default)]
+    shop_name_only: Option<bool>,
 }
 
 fn preview(st: &AppState, a: PreviewIn) -> Result<Value> {
@@ -1376,7 +1378,10 @@ fn preview(st: &AppState, a: PreviewIn) -> Result<Value> {
     let number = a.custom_number.as_deref().map(str::trim).filter(|n| !n.is_empty() && verifactu::Env::of(&s).is_none())
         .map(str::to_string)
         .unwrap_or_else(|| tickets::next_number(&conn, &s.ticket_prefix, &tag, &issued_at).map(|(_, _, n)| n).unwrap_or_default());
-    let shop = ShopInfo::from_settings_for(&s, fiscal || a.bill);
+    let mut shop = ShopInfo::from_settings_for(&s, fiscal || a.bill);
+    if let Some(v) = a.shop_name_only {
+        shop.name_only = v;
+    }
     let qr = verifactu::preview_qr(&s, &number, &issued_at, totals.total_cents);
     let vat_view = a.vat_view.or_else(|| a.show_vat.map(VatView::bill)).unwrap_or(if fiscal { VatView::Full } else { VatView::of(&s) });
     let doc_title = a.doc_title.unwrap_or_default();
@@ -1405,7 +1410,7 @@ fn preview(st: &AppState, a: PreviewIn) -> Result<Value> {
         tax_note: &tax_note,
     };
     Ok(json!({
-        "lines": layout::ticket(&v, &s, logo.is_some()),
+        "lines": layout::ticket(&v, &s, logo.is_some() && !shop.name_only),
         "totals": totals,
         "number": number,
         "payment": payment,
@@ -1447,6 +1452,8 @@ struct DraftIn {
     tax_note: Option<String>,
     #[serde(default)]
     vat_view: Option<VatView>,
+    #[serde(default)]
+    shop_name_only: Option<bool>,
 }
 
 // What a bill being made looks like on A4: the next number, today, the
@@ -1478,6 +1485,7 @@ fn invoice_preview(st: &AppState, a: DraftIn) -> Result<Value> {
         .unwrap_or(tickets::Payment { method: "cash".into(), tendered_cents: totals.total_cents, change_cents: 0, machine: None, splits: None });
     let qr = verifactu::preview_qr(&s, &number, &issued_at, totals.total_cents);
     let vat_view = a.vat_view.unwrap_or_else(|| VatView::bill(a.show_vat.unwrap_or(s.invoice_show_vat)));
+    let name_only = a.shop_name_only.unwrap_or(s.invoice_name_only);
     let rec = TicketRecord {
         id: 0,
         kind: "sale".into(),
@@ -1497,7 +1505,7 @@ fn invoice_preview(st: &AppState, a: DraftIn) -> Result<Value> {
         vat: totals.vat.clone(),
         prints: Vec::new(),
         payment_changes: Vec::new(),
-        shop: ShopInfo { vat: Some(vat_view), ..ShopInfo::from_settings_for(&s, true) },
+        shop: ShopInfo { vat: Some(vat_view), name_only, ..ShopInfo::from_settings_for(&s, true) },
         customer,
         training: s.training,
         qr,
@@ -1510,7 +1518,7 @@ fn invoice_preview(st: &AppState, a: DraftIn) -> Result<Value> {
         tax_label: a.tax_label.unwrap_or_default(),
         tax_note: a.tax_note.unwrap_or_default(),
     };
-    let sheets = crate::invoice::invoice(&rec, logo.as_ref(), &crate::license::effective_invoice_opts(&conn, &s, false));
+    let sheets = crate::invoice::invoice(&rec, if name_only { None } else { logo.as_ref() }, &crate::license::effective_invoice_opts(&conn, &s, false));
     Ok(json!({ "sheets": sheets, "number": number, "totals": totals }))
 }
 

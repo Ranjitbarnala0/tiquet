@@ -105,6 +105,8 @@ interface Draft {
   vatChosen?: boolean;
   net: boolean;
   note: string;
+  nameOnly?: boolean;
+  docTitle?: string;
 }
 
 function readDraft(key?: string): Draft | null {
@@ -327,7 +329,8 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
   const vfLocked = settings.verifactu !== 'off';
   const strictVf = settings.verifactu === 'prod';
   const [note, setNote] = useState(draft?.note ?? from?.note ?? '');
-  const [docTitle, setDocTitle] = useState(from?.docTitle ?? '');
+  const [docTitle, setDocTitle] = useState(draft?.docTitle ?? from?.docTitle ?? '');
+  const [nameOnly, setNameOnly] = useState(draft?.nameOnly ?? from?.shop?.nameOnly ?? !!settings.invoiceNameOnly);
   const [customNumber, setCustomNumber] = useState('');
   const [customAt, setCustomAt] = useState('');
   const [taxLabel, setTaxLabel] = useState(from?.taxLabel ?? settings.taxLabel ?? 'IVA');
@@ -435,9 +438,18 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
   // An invoice made out to someone (a business, a self-employed customer)
   // starts with its VAT shown, which they need; a bill with no details
   // starts as Ajustes says. Only until the box is touched.
+  const isAlbaran = nameOnly && docTitle.trim().toUpperCase().replace('Á', 'A') === 'ALBARAN';
   const setKind = (withCustomer: boolean) => {
     setFull(withCustomer);
+    setNameOnly(!!settings.invoiceNameOnly);
+    if (docTitle.trim().toUpperCase().replace('Á', 'A') === 'ALBARAN') setDocTitle('');
     if (!vatChosen.current) toggleVat(withCustomer || !!settings.invoiceShowVat);
+  };
+  const pickAlbaran = () => {
+    setNameOnly(true);
+    setDocTitle('ALBARÁN');
+    vatChosen.current = true;
+    toggleVat(false);
   };
 
   // a line can be a discount (a negative price), never zero
@@ -498,12 +510,12 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
   useEffect(() => {
     if (!draftKey || from) return;
     try {
-      if (typed) localStorage.setItem(draftKey, JSON.stringify({ at: Date.now(), saleId: saleId.current, full, customer, lines, method, showVat, vatChosen: vatChosen.current, net, note } satisfies Draft));
+      if (typed) localStorage.setItem(draftKey, JSON.stringify({ at: Date.now(), saleId: saleId.current, full, customer, lines, method, showVat, vatChosen: vatChosen.current, net, note, nameOnly, docTitle } satisfies Draft));
       else localStorage.removeItem(draftKey);
     } catch {
       // a full disk loses only the draft
     }
-  }, [draftKey, from, typed, full, customer, lines, method, showVat, net, note, idTaken]);
+  }, [draftKey, from, typed, full, customer, lines, method, showVat, net, note, nameOnly, docTitle, idTaken]);
 
   // what is still needed, said in words next to the button
   const issuerNif = ((settings.billIdentityMode !== 'shop' ? settings.billNif : '') ?? '').trim() || settings.shopNif.trim();
@@ -514,7 +526,7 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
     if (needFiscal && !custClean.name) missing.push({ text: tr('el nombre del cliente', "the customer's name"), focus: 'bill-name' });
     if (strictVf && custClean.nif && !customerNif(custClean.nif)) missing.push({ text: tr('un NIF válido del cliente', 'a valid customer NIF'), focus: 'bill-nif' });
     if (total > SIMPLIFIED_LIMIT && !custClean.nif) missing.push({ text: tr('el NIF del cliente (pasa de 3.000 €)', "the customer's NIF (over 3,000 EUR)"), focus: 'bill-nif' });
-    if (needFiscal && !issuerNif) missing.push({ text: tr('el NIF de la tienda (Ajustes › Comercio)', "the shop's NIF (Settings › Shop)"), focus: '' });
+    if (needFiscal && !nameOnly && !issuerNif) missing.push({ text: tr('el NIF de la tienda (Ajustes › Comercio)', "the shop's NIF (Settings › Shop)"), focus: '' });
   }
   if (method === 'mixed' && splitSum !== total) missing.push({ text: tr('repartir el pago mixto hasta el total', 'balance mixed payment to total'), focus: '' });
   if (filled.length === 0) missing.push({ text: tr('lo que se vende', 'what is sold'), focus: `line-${lines[0]?.key}-name` });
@@ -537,6 +549,7 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
     vatView,
     note: note.trim(),
     docTitle: docTitle.trim() || undefined,
+    shopNameOnly: nameOnly,
     customNumber: !vfLocked && customNumber.trim() ? customNumber.trim() : undefined,
     customAt: !vfLocked && customAtIso ? customAtIso : undefined,
     taxLabel: taxLabel.trim() || undefined,
@@ -556,6 +569,7 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
         vatView: args.vatView,
         note: args.note,
         docTitle: args.docTitle,
+        shopNameOnly: args.shopNameOnly,
         customNumber: args.customNumber,
         customAt: args.customAt,
         taxLabel: args.taxLabel,
@@ -627,6 +641,7 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
           vatView,
           note: note.trim() || undefined,
           docTitle: docTitle.trim() || undefined,
+          shopNameOnly: nameOnly,
           customNumber: !vfLocked && customNumber.trim() ? customNumber.trim() : undefined,
           customAt: !vfLocked && customAtIso ? customAtIso : undefined,
           taxLabel: taxLabel.trim() || undefined,
@@ -694,23 +709,36 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
         <section className="bill-card">
           <h3>{tr('¿Con datos del cliente?', "With the customer's details?")}</h3>
           <div className="bill-types">
-            <button type="button" className={!full ? 'on' : ''} onClick={() => setKind(false)}>
+            <button type="button" className={!full && !isAlbaran ? 'on' : ''} onClick={() => setKind(false)}>
               <ReceiptText size={20} />
               <span>
                 <b>{tr('Sin datos', 'No details')}</b>
                 <small>{tr('Factura simplificada. No pide nada al cliente.', 'Simplified invoice. Asks the customer for nothing.')}</small>
               </span>
-              {!full && <Check size={18} className="bill-tick" />}
+              {!full && !isAlbaran && <Check size={18} className="bill-tick" />}
             </button>
-            <button type="button" className={full ? 'on' : ''} onClick={() => setKind(true)}>
+            <button type="button" className={full && !isAlbaran ? 'on' : ''} onClick={() => setKind(true)}>
               <Building2 size={20} />
               <span>
                 <b>{tr('Con datos del cliente', 'With customer details')}</b>
-                <small>{tr('Factura completa con NIF, o simplificada con los datos opcionales que dé.', 'Full invoice with NIF, or simplified with whatever optional details are given.')}</small>
+                <small>{tr('Factura completa con NIF, o simplificada con datos opcionales.', 'Full invoice with NIF, or simplified with optional details.')}</small>
               </span>
-              {full && <Check size={18} className="bill-tick" />}
+              {full && !isAlbaran && <Check size={18} className="bill-tick" />}
+            </button>
+            <button type="button" className={isAlbaran ? 'on' : ''} onClick={pickAlbaran}>
+              <FileText size={20} />
+              <span>
+                <b>{tr('Albarán', 'Albarán')}</b>
+                <small>{tr('Solo nombre de la tienda, sin NIF ni datos fiscales.', 'Shop name only, no NIF or tax details.')}</small>
+              </span>
+              {isAlbaran && <Check size={18} className="bill-tick" />}
             </button>
           </div>
+          {isAlbaran && !full && (
+            <button type="button" className="link" style={{ marginTop: 8, alignSelf: 'flex-start' }} onClick={() => setFull(true)}>
+              {tr('+ Añadir nombre o datos del cliente al albarán (opcional)', '+ Add customer name or details to albarán (optional)')}
+            </button>
+          )}
           {full && (
             <div className="bill-customer">
               <div className="grid2">
@@ -940,6 +968,10 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
             <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} maxLength={400} placeholder={tr('Garantía, estado del teléfono, nombre del cliente…', "Warranty, the phone's condition, the customer's name…")} />
           </Field>
           <div className="bill-freedom">
+            <label className="bill-check" style={{ marginBottom: 8 }}>
+              <input type="checkbox" checked={nameOnly} onChange={(e) => setNameOnly(e.target.checked)} />
+              {tr('Solo nombre del comercio (sin NIF, dirección, teléfono ni logo)', 'Shop name only (no NIF, address, phone or logo)')}
+            </label>
             <div className="grid2">
               <Field label={tr('Título del documento (opcional)', 'Document title (optional)')}>
                 <input list="doc-titles" value={docTitle} onChange={(e) => setDocTitle(e.target.value)} maxLength={48} placeholder={tr('Automático (Factura / Simplificada)', 'Automatic (Invoice / Simplified)')} />

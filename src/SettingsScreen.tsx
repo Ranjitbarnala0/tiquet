@@ -673,6 +673,12 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
                 <Toggle checked={d.ticketShowItemsCount ?? true} onChange={(v) => set('ticketShowItemsCount', v)} label={tr('Contador artículos', 'Item count')} />
                 <Toggle checked={d.ticketShowPayment ?? true} onChange={(v) => set('ticketShowPayment', v)} label={tr('Desglose de pago', 'Payment block')} />
               </div>
+              <Toggle
+                checked={!!d.ticketNameOnly}
+                onChange={(v) => set('ticketNameOnly', v)}
+                label={tr('Solo nombre del comercio (sin datos)', 'Shop name only (no shop details)')}
+                hint={tr('Imprime únicamente el nombre de la tienda, ocultando NIF, dirección, teléfono, email y logo. Ideal para albaranes o tickets simples.', 'Prints only the shop name, hiding NIF, address, phone, email and logo. Ideal for albarán or simple slips.')}
+              />
               <Field label={tr('Pie del ticket', 'Ticket footer')} hint={tr('Agradecimiento, horario, política de cambios…', 'Thank-you note, opening hours, returns policy…')}>
                 <textarea rows={3} value={d.footer} onChange={(e) => set('footer', e.target.value)} />
               </Field>
@@ -1147,6 +1153,12 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
                   label={tr('Casilla de IMEI o nº de serie en cada línea', 'IMEI or serial box on each line')}
                   hint={tr('Para vender teléfonos: sale en la factura junto al artículo. Se puede dejar vacía.', 'For selling phones: it prints next to the item. It can be left empty.')}
                 />
+                <Toggle
+                  checked={!!d.invoiceNameOnly}
+                  onChange={(v) => set('invoiceNameOnly', v)}
+                  label={tr('Solo nombre del comercio en facturas A4 (sin datos)', 'Shop name only on A4 bills (no shop details)')}
+                  hint={tr('Por defecto en Facturas muestra solo el nombre del comercio. También se puede cambiar en cada documento o con Albarán.', 'Defaults bills to showing only the shop name. Can also be toggled per document or with Albarán.')}
+                />
               </section>
               <section className="form-section">
                 <h2>{tr('Diseño y tipografía A4', 'A4 design & typography')}</h2>
@@ -1282,6 +1294,12 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
                   onChange={(v) => set('repairShowLegal', v)}
                   label={tr('Mostrar razón social, dirección y NIF en el resguardo', 'Show legal company name, address and NIF on receipt')}
                   hint={tr('Encendido: siempre aparecen en reparaciones aunque estén ocultos en tickets rápidos.', 'On: always shown on repair receipts even if hidden on counter tickets.')}
+                />
+                <Toggle
+                  checked={!!d.repairNameOnly}
+                  onChange={(v) => set('repairNameOnly', v)}
+                  label={tr('Solo nombre del comercio en resguardos (sin datos)', 'Shop name only on repair slips (no shop details)')}
+                  hint={tr('Oculta NIF, dirección, teléfono y logo en los resguardos de reparación.', 'Hides NIF, address, phone and logo on repair receipts.')}
                 />
               </section>
               <section className="form-section">

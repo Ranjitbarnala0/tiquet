@@ -450,6 +450,9 @@ fn header(d: &mut Doc, shop: &ShopInfo, invoice: bool) {
         let size = if len(name) <= d.cols / 2 { Size::Big } else { Size::Tall };
         d.center(name, true, size);
     }
+    if shop.name_only {
+        return;
+    }
     let tag = shop.tagline.trim();
     if !tag.is_empty() && (invoice || shop.show_tagline.unwrap_or(true)) {
         d.center(tag, false, Size::Normal);
@@ -492,7 +495,7 @@ fn header(d: &mut Doc, shop: &ShopInfo, invoice: bool) {
 
 // a ticket is a factura simplificada only when it names the shop's NIF
 fn fiscal(shop: &ShopInfo) -> bool {
-    shop.show_nif.unwrap_or(true) && !shop.nif.trim().is_empty()
+    !shop.name_only && shop.show_nif.unwrap_or(true) && !shop.nif.trim().is_empty()
 }
 
 // a full invoice states each unit price without VAT
@@ -603,7 +606,7 @@ fn vat_table(d: &mut Doc, t: &Totals, label: &str) {
 
 pub fn ticket(v: &TicketView, s: &Settings, logo: bool) -> Vec<Line> {
     let mut d = Doc::new(s);
-    if logo {
+    if logo && !v.shop.name_only {
         d.logo();
     }
     if v.training {
@@ -826,10 +829,16 @@ fn fault(d: &mut Doc, r: &Repair) {
 // What the customer takes home while the phone stays in the shop.
 pub fn resguardo(r: &Repair, s: &Settings, logo: bool) -> Vec<Line> {
     let mut d = Doc::new(s);
-    if logo {
+    let name_only = s.repair_name_only || r.shop.name_only;
+    if logo && !name_only {
         d.logo();
     }
-    header(&mut d, &r.shop, s.repair_show_legal);
+    let shop = if name_only && !r.shop.name_only {
+        ShopInfo { name_only: true, ..r.shop.clone() }
+    } else {
+        r.shop.clone()
+    };
+    header(&mut d, &shop, !name_only && s.repair_show_legal);
     d.blank();
     d.center("RESGUARDO DE REPARACIÓN", true, Size::Normal);
     d.pair(&format!("Nº {}", r.number), &datetime(&r.created_at), false, Size::Normal);
@@ -909,10 +918,16 @@ pub fn resguardo(r: &Repair, s: &Settings, logo: bool) -> Vec<Line> {
 // with the resguardo the customer hands back.
 pub fn repair_delivery(r: &Repair, s: &Settings, logo: bool) -> Vec<Line> {
     let mut d = Doc::new(s);
-    if logo {
+    let name_only = s.repair_name_only || r.shop.name_only;
+    if logo && !name_only {
         d.logo();
     }
-    header(&mut d, &r.shop, s.repair_show_legal);
+    let shop = if name_only && !r.shop.name_only {
+        ShopInfo { name_only: true, ..r.shop.clone() }
+    } else {
+        r.shop.clone()
+    };
+    header(&mut d, &shop, !name_only && s.repair_show_legal);
     d.blank();
     d.center("JUSTIFICANTE DE ENTREGA", true, Size::Normal);
     let at = r.closed_at.clone().filter(|_| r.status == "delivered").unwrap_or_else(now);
@@ -1619,5 +1634,55 @@ mod tests {
         // 29-char centered line on 32 cols has 1 leading space and must stay centered
         let narrow = vec![Line::Text { text: " C/Ejemplo 37, Local 3, 176000".into(), bold: false, size: Size::Normal }];
         assert!(matches!(classify(&narrow, 32).first(), Some(Visual::Center { .. })));
+    }
+
+    #[test]
+    fn name_only_albaran_hides_all_shop_details_and_logo() {
+        let s = Settings {
+            shop_name: "Tienda Demo".into(),
+            shop_tagline: "Reparaciones Rapidas".into(),
+            legal_name: "Empresa Legal SL".into(),
+            shop_nif: "B12345674".into(),
+            shop_address: "Calle Secreta 99".into(),
+            shop_phone: "911222333".into(),
+            shop_email: "info@ejemplo.es".into(),
+            shop_website: "www.ejemplo.es".into(),
+            ticket_name_only: true,
+            ..Settings::default()
+        };
+        let shop = ShopInfo::from_settings_for(&s, false);
+        assert!(shop.name_only);
+        let lines_vec = vec![SaleLine { name: "Funda".into(), qty: 1, unit_cents: 1000, vat_bp: 2100, ..SaleLine::default() }];
+        let totals = compute(&lines_vec);
+        let v = TicketView {
+            shop: &shop,
+            kind: "sale",
+            number: "T2026-000010",
+            issued_at: "2026-12-28T20:00:00",
+            user_name: "Ana",
+            lines: &lines_vec,
+            totals: &totals,
+            payment: None,
+            refund_of: None,
+            reason: None,
+            vat: VatView::None,
+            note: None,
+            copy: false,
+            voided: false,
+            customer: None,
+            training: false,
+            qr: None,
+            doc_title: "ALBARÁN",
+            tax_label: "",
+            tax_note: "",
+        };
+        let rendered = ticket(&v, &s, true);
+        assert!(!rendered.iter().any(|l| matches!(l, Line::Logo)));
+        let text = plain(&rendered, s.columns as usize);
+        assert!(text.contains("Tienda Demo"));
+        assert!(text.contains("ALBAR"));
+        for secret in ["Reparaciones Rapidas", "Empresa Legal SL", "B12345674", "Calle Secreta 99", "911222333", "info@ejemplo.es", "www.ejemplo.es"] {
+            assert!(!text.contains(secret), "name_only leaked '{secret}' in:\n{text}");
+        }
     }
 }

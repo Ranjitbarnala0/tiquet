@@ -235,7 +235,7 @@ fn title(rec: &TicketRecord) -> String {
     if !custom.is_empty() {
         return custom.to_uppercase();
     }
-    let fiscal = !rec.shop.nif.trim().is_empty();
+    let fiscal = !rec.shop.name_only && !rec.shop.nif.trim().is_empty();
     let full = rec.customer.as_ref().is_some_and(Customer::is_fiscal);
     match (full, rec.kind == "refund", fiscal) {
         (true, false, _) => "FACTURA",
@@ -644,6 +644,9 @@ fn logo_mark(logo: &Logo, x: f32, y: f32) -> Option<Mark> {
 // Renders shop contact details cleanly without clutter or redundant fields.
 fn shop_meta_lines(d: &mut Doc, x: f32, mut y: f32, width: f32, rec: &TicketRecord, full: bool, pal: &Palette) -> f32 {
     let shop = &rec.shop;
+    if shop.name_only {
+        return y;
+    }
     let (_, legal) = names(shop);
     let show_legal = (full || shop.show_legal.unwrap_or(true)) && !legal.is_empty();
     let legal_bottom = shop.legal_bottom.unwrap_or(false);
@@ -691,6 +694,7 @@ fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool
     let name_face = d.name_face;
     let body_face = d.body_face;
     let shop = &rec.shop;
+    let name_only = shop.name_only;
     let (raw_name, _) = names(shop);
     let name_buf = if uppercase_name { raw_name.to_uppercase() } else { raw_name.to_string() };
     let name = name_buf.as_str();
@@ -708,18 +712,18 @@ fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool
         let top = y + 3.0;
         let big = font(21.0, true);
         let mut l = top;
-        if let Some(m) = logo.and_then(|g| logo_mark(g, LEFT, top)) {
+        if let Some(m) = if name_only { None } else { logo.and_then(|g| logo_mark(g, LEFT, top)) } {
             if let Mark::Image { h, .. } = m {
                 l += h + 3.0;
             }
             d.put(m);
         }
         l = d.para_styled(LEFT, l, 98.0, big, Align::Left, name, name_face, Some(pal.ink)) + 0.8;
-        if (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty() {
+        if !name_only && (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty() {
             l = d.para_color(LEFT, l, 98.0, font(8.6, false), Align::Left, shop.tagline.trim(), pal.muted) + 1.0;
         }
         l = shop_meta_lines(d, LEFT, l, 98.0, rec, full, &pal);
-        if !header_extra.trim().is_empty() {
+        if !name_only && !header_extra.trim().is_empty() {
             l = d.para_color(LEFT, l, 98.0, font(8.2, false), Align::Left, header_extra.trim(), &pal.accent);
         }
 
@@ -755,7 +759,7 @@ fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool
     // Design 5 — Corporativo (`monolith`): vertical architectural pillar beside masthead & framed metadata
     if monolith {
         let mut l = y;
-        if let Some(m) = logo.and_then(|g| logo_mark(g, LEFT + 5.5, y)) {
+        if let Some(m) = if name_only { None } else { logo.and_then(|g| logo_mark(g, LEFT + 5.5, y)) } {
             if let Mark::Image { h, .. } = m {
                 l += h + 2.5;
             }
@@ -763,11 +767,11 @@ fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool
         }
         let big = font(19.0, true);
         l = d.para_styled(LEFT + 5.5, l, 94.0, big, Align::Left, name, name_face, Some(pal.ink)) + 0.8;
-        if (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty() {
+        if !name_only && (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty() {
             l = d.para_color(LEFT + 5.5, l, 94.0, font(8.6, false), Align::Left, shop.tagline.trim(), &pal.accent) + 0.8;
         }
         l = shop_meta_lines(d, LEFT + 5.5, l, 94.0, rec, full, &pal);
-        if !header_extra.trim().is_empty() {
+        if !name_only && !header_extra.trim().is_empty() {
             l = d.para_color(LEFT + 5.5, l, 94.0, font(8.2, false), Align::Left, header_extra.trim(), pal.slate);
         }
         d.rect_rgb(LEFT, y, 2.8, (l - y).max(16.0), Some(&pal.accent), None, 0.0);
@@ -802,7 +806,7 @@ fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool
 
     // Design 3 — Contemporáneo (`classic`): solid high-contrast architectural header block
     if !exec && !minimal {
-        let has_tag = (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty();
+        let has_tag = !name_only && (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty();
         let band_h = if has_tag { 23.0 } else { 19.0 };
         d.rect_rgb(LEFT, y, RIGHT - LEFT, band_h, Some(&pal.accent), None, 0.0);
         let big = font(18.5, true);
@@ -823,14 +827,14 @@ fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool
         d.text_styled(RIGHT - 7.0, name_y + 5.8, font(9.0, false), Align::Right, &format!("Nº {}", rec.number), body_face, true, None);
 
         let mut l = y + band_h + 6.0;
-        if let Some(m) = logo.and_then(|g| logo_mark(g, LEFT, l)) {
+        if let Some(m) = if name_only { None } else { logo.and_then(|g| logo_mark(g, LEFT, l)) } {
             if let Mark::Image { h, .. } = m {
                 l += h + 3.0;
             }
             d.put(m);
         }
         l = shop_meta_lines(d, LEFT, l, 82.0, rec, full, &pal);
-        if !header_extra.trim().is_empty() {
+        if !name_only && !header_extra.trim().is_empty() {
             l = d.para_color(LEFT, l, 82.0, font(8.2, false), Align::Left, header_extra.trim(), &pal.accent);
         }
         let mut r = y + band_h + 6.0;
@@ -858,18 +862,18 @@ fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool
     let big = font(if exec { 20.5 } else { 19.5 }, true);
     let col = 96.0;
     let mut l = y;
-    if let Some(m) = logo.and_then(|g| logo_mark(g, LEFT, y)) {
+    if let Some(m) = if name_only { None } else { logo.and_then(|g| logo_mark(g, LEFT, y)) } {
         if let Mark::Image { h, .. } = m {
             l += h + 3.0;
         }
         d.put(m);
     }
     l = d.para_styled(LEFT, l, col, big, Align::Left, name, name_face, Some(pal.ink)) + 0.8;
-    if (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty() {
+    if !name_only && (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty() {
         l = d.para_color(LEFT, l, col, font(8.8, false), Align::Left, shop.tagline.trim(), if exec { pal.muted } else { &pal.accent }) + 1.0;
     }
     l = shop_meta_lines(d, LEFT, l, col, rec, full, &pal);
-    if !header_extra.trim().is_empty() {
+    if !name_only && !header_extra.trim().is_empty() {
         l = d.para_color(LEFT, l, col, font(8.2, false), Align::Left, header_extra.trim(), &pal.accent);
     }
 
@@ -2725,6 +2729,41 @@ mod tests {
             let t = texts(&sheets);
             assert!(t.iter().any(|s| s.contains("Distribuidor oficial")));
             assert!(t.iter().any(|s| s.contains("Condiciones especiales")));
+        }
+    }
+
+    #[test]
+    fn name_only_albaran_a4_hides_shop_details_across_all_five_templates() {
+        let mut rec = sample(&Settings {
+            shop_name: "Tienda Demo".into(),
+            shop_tagline: "Tagline Oculto".into(),
+            legal_name: "Empresa Legal SL".into(),
+            shop_nif: "B99887766".into(),
+            shop_address: "Calle Secreta 99".into(),
+            shop_phone: "911222333".into(),
+            shop_email: "info@ejemplo.es".into(),
+            shop_website: "www.ejemplo.es".into(),
+            invoice_name_only: true,
+            ..Settings::default()
+        });
+        rec.doc_title = "ALBARÁN".into();
+        rec.shop.name_only = true;
+        let lg = logo();
+        for tpl in BUILTIN_TEMPLATES {
+            let opts = InvoiceOpts {
+                template: (*tpl).into(),
+                header_note_extra: "Header Extra Oculto".into(),
+                ..InvoiceOpts::default()
+            };
+            let sheets = invoice(&rec, Some(&lg), &opts);
+            assert_eq!(sheets.len(), 1, "template {tpl} should fit on 1 page");
+            assert!(!sheets[0].items.iter().any(|m| matches!(m, Mark::Image { .. })), "logo leaked in {tpl}");
+            let t = texts(&sheets).join("\n");
+            assert!(t.contains("Tienda Demo"), "missing shop name in {tpl}");
+            assert!(t.contains("ALBAR"), "missing ALBARÁN title in {tpl}");
+            for secret in ["Tagline Oculto", "Empresa Legal SL", "B99887766", "Calle Secreta 99", "911222333", "info@ejemplo.es", "www.ejemplo.es", "Header Extra Oculto"] {
+                assert!(!t.contains(secret), "name_only leaked '{secret}' in {tpl}");
+            }
         }
     }
 }
