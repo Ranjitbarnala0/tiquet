@@ -98,6 +98,9 @@ pub enum Align {
     Center,
 }
 
+// All 5 built-in luxury A4 invoice designs (default pure editorial black & white).
+pub const BUILTIN_TEMPLATES: &[&str] = &["executive", "minimal", "classic", "nordic", "monolith"];
+
 #[derive(Clone, Debug)]
 pub struct InvoiceOpts {
     // under the totals: guarantee, returns, whatever the shop states; may
@@ -108,7 +111,8 @@ pub struct InvoiceOpts {
     // a simplified invoice with the table of VAT per rate too; without it
     // the total says "IVA incluido". A full invoice always has the table.
     pub vat_table: bool,
-    // "executive" (Editorial Suizo), "minimal" (Atelier Clásico), or "classic" (Contemporáneo)
+    // "executive" (Editorial Suizo), "minimal" (Atelier Clásico), "classic" (Contemporáneo),
+    // "nordic" (Nórdico Puro), or "monolith" (Corporativo)
     pub template: String,
     // "sans", "serif", "mono", or "editorial" (serif name + sans body)
     pub font: String,
@@ -116,6 +120,10 @@ pub struct InvoiceOpts {
     pub accent: String,
     // optional bank transfer / IBAN details shown beside totals
     pub iban: String,
+    // optional overrides injected by a remote custom template from tiquet-control
+    pub header_note_extra: String,
+    pub footer_note_extra: String,
+    pub uppercase_name: bool,
 }
 
 impl Default for InvoiceOpts {
@@ -128,6 +136,9 @@ impl Default for InvoiceOpts {
             font: "sans".into(),
             accent: "#111111".into(),
             iban: String::new(),
+            header_note_extra: String::new(),
+            footer_note_extra: String::new(),
+            uppercase_name: false,
         }
     }
 }
@@ -143,6 +154,9 @@ impl InvoiceOpts {
             font: s.bill_font.clone(),
             accent: s.bill_accent.clone(),
             iban: s.bill_iban.clone(),
+            header_note_extra: String::new(),
+            footer_note_extra: String::new(),
+            uppercase_name: false,
         }
     }
 }
@@ -667,15 +681,19 @@ fn shop_meta_lines(d: &mut Doc, x: f32, mut y: f32, width: f32, rec: &TicketReco
     y
 }
 
-// 3 distinct 2027 editorial mastheads (no clutter: only Número & Fecha, never Hora).
-fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool) -> f32 {
+// 5 distinct 2027 editorial mastheads (no clutter: only Número & Fecha, never Hora).
+fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool, uppercase_name: bool, header_extra: &str) -> f32 {
     let exec = d.template == "executive";
     let minimal = d.template == "minimal";
+    let nordic = d.template == "nordic";
+    let monolith = d.template == "monolith";
     let pal = d.pal.clone();
     let name_face = d.name_face;
     let body_face = d.body_face;
     let shop = &rec.shop;
-    let (name, _) = names(shop);
+    let (raw_name, _) = names(shop);
+    let name_buf = if uppercase_name { raw_name.to_uppercase() } else { raw_name.to_string() };
+    let name = name_buf.as_str();
     let full = rec.customer.as_ref().is_some_and(Customer::is_fiscal);
     let refund = rec.kind == "refund";
     let title = title(rec);
@@ -683,6 +701,104 @@ fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool
     let (label, value) = (font(8.2, false), font(9.2, true));
     let stamp = font(8.0, true);
     let stamp_w = stamp.width("COPIA") + 4.5;
+
+    // Design 4 — Nórdico Puro (`nordic`): thin top bar, gallery whitespace & centered metadata strip
+    if nordic {
+        d.rect_rgb(LEFT, y - 3.0, RIGHT - LEFT, 1.3, Some(&pal.accent), None, 0.0);
+        let top = y + 3.0;
+        let big = font(21.0, true);
+        let mut l = top;
+        if let Some(m) = logo.and_then(|g| logo_mark(g, LEFT, top)) {
+            if let Mark::Image { h, .. } = m {
+                l += h + 3.0;
+            }
+            d.put(m);
+        }
+        l = d.para_styled(LEFT, l, 98.0, big, Align::Left, name, name_face, Some(pal.ink)) + 0.8;
+        if (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty() {
+            l = d.para_color(LEFT, l, 98.0, font(8.6, false), Align::Left, shop.tagline.trim(), pal.muted) + 1.0;
+        }
+        l = shop_meta_lines(d, LEFT, l, 98.0, rec, full, &pal);
+        if !header_extra.trim().is_empty() {
+            l = d.para_color(LEFT, l, 98.0, font(8.2, false), Align::Left, header_extra.trim(), &pal.accent);
+        }
+
+        let room = if copy { 72.0 - stamp_w - 3.5 } else { 72.0 };
+        let t = font(14.5f32.min(room / text_width_mm(&title, 1.0, true)), true);
+        let title_base = top + t.cap() + 2.0;
+        d.text_styled(RIGHT, title_base, t, Align::Right, &title, name_face, false, Some(pal.ink.to_string()));
+        if copy {
+            let x = RIGHT - t.width(&title) - 3.5 - stamp_w;
+            let mid = title_base - t.cap() / 2.0;
+            d.rect_rgb(x, mid - 2.7, stamp_w, 5.4, None, Some(&pal.accent), 0.8);
+            d.text_color(x + stamp_w / 2.0, mid + stamp.cap() / 2.0, stamp, Align::Center, "COPIA", &pal.accent);
+        }
+        let mut r = title_base + 5.5;
+        d.text_color(RIGHT, r + value.ascent(), value, Align::Right, &format!("Nº {}", rec.number), pal.ink);
+        r += value.lead() + 0.4;
+        d.text_color(RIGHT, r + label.ascent(), label, Align::Right, &day, pal.muted);
+        r += label.lead();
+        if refund {
+            r += 1.5;
+            if let Some(tref) = &rec.refund_of {
+                r = d.para_color(RIGHT, r, 74.0, label, Align::Right, &format!("Rectifica a: {} del {}", tref.number, date(&tref.issued_at)), pal.slate);
+            }
+            if let Some(m) = rec.refund_reason.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                r = d.para_color(RIGHT, r, 74.0, label, Align::Right, &format!("Motivo: {m}"), pal.slate);
+            }
+        }
+        let bot = l.max(r) + 5.0;
+        d.line_color(LEFT, bot, RIGHT, bot, 0.22, pal.border);
+        return bot + 7.5;
+    }
+
+    // Design 5 — Corporativo (`monolith`): vertical architectural pillar beside masthead & framed metadata
+    if monolith {
+        let mut l = y;
+        if let Some(m) = logo.and_then(|g| logo_mark(g, LEFT + 5.5, y)) {
+            if let Mark::Image { h, .. } = m {
+                l += h + 2.5;
+            }
+            d.put(m);
+        }
+        let big = font(19.0, true);
+        l = d.para_styled(LEFT + 5.5, l, 94.0, big, Align::Left, name, name_face, Some(pal.ink)) + 0.8;
+        if (full || shop.show_tagline.unwrap_or(true)) && !shop.tagline.trim().is_empty() {
+            l = d.para_color(LEFT + 5.5, l, 94.0, font(8.6, false), Align::Left, shop.tagline.trim(), &pal.accent) + 0.8;
+        }
+        l = shop_meta_lines(d, LEFT + 5.5, l, 94.0, rec, full, &pal);
+        if !header_extra.trim().is_empty() {
+            l = d.para_color(LEFT + 5.5, l, 94.0, font(8.2, false), Align::Left, header_extra.trim(), pal.slate);
+        }
+        d.rect_rgb(LEFT, y, 2.8, (l - y).max(16.0), Some(&pal.accent), None, 0.0);
+
+        let bx = RIGHT - 68.0;
+        let bh = 21.0 + if refund { 8.0 } else { 0.0 };
+        d.rect_rgb(bx, y, 68.0, bh, Some(&pal.tint), Some(pal.border), 0.0);
+        let room = if copy { 62.0 - stamp_w - 2.5 } else { 62.0 };
+        let t = font(13.0f32.min(room / text_width_mm(&title, 1.0, true)), true);
+        d.text_styled(bx + 3.5, y + 6.5, t, Align::Left, &title, name_face, false, Some(pal.accent.clone()));
+        if copy {
+            let x = RIGHT - 3.5 - stamp_w;
+            d.rect_rgb(x, y + 2.4, stamp_w, 5.0, None, Some(&pal.accent), 0.6);
+            d.text_color(x + stamp_w / 2.0, y + 4.9 + stamp.cap() / 2.0, stamp, Align::Center, "COPIA", &pal.accent);
+        }
+        let mut r = y + 10.5;
+        d.text_color(bx + 3.5, r + label.ascent(), label, Align::Left, "Número", pal.muted);
+        d.text_color(RIGHT - 3.5, r + value.ascent(), value, Align::Right, &rec.number, pal.ink);
+        r += value.lead() + 0.5;
+        d.text_color(bx + 3.5, r + label.ascent(), label, Align::Left, "Fecha", pal.muted);
+        d.text_color(RIGHT - 3.5, r + value.ascent(), value, Align::Right, &day, pal.ink);
+        if refund {
+            r += value.lead() + 0.8;
+            if let Some(tref) = &rec.refund_of {
+                d.para_color(bx + 3.5, r, 61.0, font(7.5, false), Align::Left, &format!("Rect.: {}", tref.number), pal.slate);
+            }
+        }
+        let bot = l.max(y + bh) + 5.0;
+        d.line_color(LEFT, bot, RIGHT, bot, 0.3, pal.border);
+        return bot + 6.5;
+    }
 
     // Design 3 — Contemporáneo (`classic`): solid high-contrast architectural header block
     if !exec && !minimal {
@@ -714,6 +830,9 @@ fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool
             d.put(m);
         }
         l = shop_meta_lines(d, LEFT, l, 82.0, rec, full, &pal);
+        if !header_extra.trim().is_empty() {
+            l = d.para_color(LEFT, l, 82.0, font(8.2, false), Align::Left, header_extra.trim(), &pal.accent);
+        }
         let mut r = y + band_h + 6.0;
         d.text_color(RIGHT - 48.0, r + value.ascent(), label, Align::Left, "Número", pal.muted);
         d.text_color(RIGHT, r + value.ascent(), value, Align::Right, &rec.number, pal.ink);
@@ -750,6 +869,9 @@ fn head(d: &mut Doc, y: f32, rec: &TicketRecord, logo: Option<&Logo>, copy: bool
         l = d.para_color(LEFT, l, col, font(8.8, false), Align::Left, shop.tagline.trim(), if exec { pal.muted } else { &pal.accent }) + 1.0;
     }
     l = shop_meta_lines(d, LEFT, l, col, rec, full, &pal);
+    if !header_extra.trim().is_empty() {
+        l = d.para_color(LEFT, l, col, font(8.2, false), Align::Left, header_extra.trim(), &pal.accent);
+    }
 
     let width = 76.0;
     let room = if copy { width - stamp_w - 3.5 } else { width };
@@ -897,12 +1019,18 @@ fn table_head(d: &mut Doc, y: f32, view: VatView) -> f32 {
     let f = font(7.9, true);
     let exec = d.template == "executive";
     let minimal = d.template == "minimal";
+    let nordic = d.template == "nordic";
+    let monolith = d.template == "monolith";
     let pal = d.pal.clone();
     let face = d.body_face;
     let txt_col = if exec || !minimal { Some(pal.accent.clone()) } else { Some(pal.ink.to_string()) };
     if view == VatView::None {
         let h = 7.6;
-        if exec {
+        if monolith {
+            d.rect_rgb(LEFT, y, RIGHT - LEFT, h, Some(&pal.accent), None, 0.0);
+        } else if nordic {
+            d.line_color(LEFT, y + h, RIGHT, y + h, 0.25, pal.border);
+        } else if exec {
             d.line_color(LEFT, y, RIGHT, y, 0.7, &pal.accent);
             d.line_color(LEFT, y + h, RIGHT, y + h, 0.25, pal.border);
         } else if minimal {
@@ -913,14 +1041,19 @@ fn table_head(d: &mut Doc, y: f32, view: VatView) -> f32 {
             d.line_color(LEFT, y + h, RIGHT, y + h, 0.7, &pal.accent);
         }
         let one = y + h / 2.0 + f.cap() / 2.0;
-        d.text_styled(PLAIN[0] + 2.5, one, f, Align::Left, "Descripción", face, false, txt_col.clone());
+        let lbl_col = if monolith { None } else { txt_col.clone() };
+        d.text_styled(PLAIN[0] + 2.5, one, f, Align::Left, "Descripción", face, monolith, lbl_col.clone());
         for (e, l) in PLAIN[2..].iter().zip(["Cant.", "Precio", "Importe"]) {
-            d.text_styled(*e - 2.0, one, f, Align::Right, l, face, false, txt_col.clone());
+            d.text_styled(*e - 2.0, one, f, Align::Right, l, face, monolith, lbl_col.clone());
         }
         return y + h;
     }
     let h = 9.0;
-    if exec {
+    if monolith {
+        d.rect_rgb(LEFT, y, RIGHT - LEFT, h, Some(&pal.accent), None, 0.0);
+    } else if nordic {
+        d.line_color(LEFT, y + h, RIGHT, y + h, 0.25, pal.border);
+    } else if exec {
         d.line_color(LEFT, y, RIGHT, y, 0.7, &pal.accent);
         d.line_color(LEFT, y + h, RIGHT, y + h, 0.25, pal.border);
     } else if minimal {
@@ -932,14 +1065,15 @@ fn table_head(d: &mut Doc, y: f32, view: VatView) -> f32 {
     }
     let one = y + h / 2.0 + f.cap() / 2.0;
     let (a, b) = (y + 3.7, y + 7.1);
-    d.text_styled(COLS[0] + 2.5, one, f, Align::Left, "Descripción", face, false, txt_col.clone());
-    d.text_styled(COLS[2] - 2.0, one, f, Align::Right, "Cant.", face, false, txt_col.clone());
-    d.text_styled(COLS[3] - 2.0, a, f, Align::Right, "Precio", face, false, txt_col.clone());
-    d.text_styled(COLS[3] - 2.0, b, f, Align::Right, "sin IVA", face, false, txt_col.clone());
-    d.text_styled(COLS[4] - 2.0, a, f, Align::Right, "Precio", face, false, txt_col.clone());
-    d.text_styled(COLS[4] - 2.0, b, f, Align::Right, "con IVA", face, false, txt_col.clone());
-    d.text_styled(COLS[5] - 2.0, one, f, Align::Right, "IVA %", face, false, txt_col.clone());
-    d.text_styled(COLS[6] - 2.0, one, f, Align::Right, "Importe", face, false, txt_col);
+    let lbl_col = if monolith { None } else { txt_col };
+    d.text_styled(COLS[0] + 2.5, one, f, Align::Left, "Descripción", face, monolith, lbl_col.clone());
+    d.text_styled(COLS[2] - 2.0, one, f, Align::Right, "Cant.", face, monolith, lbl_col.clone());
+    d.text_styled(COLS[3] - 2.0, a, f, Align::Right, "Precio", face, monolith, lbl_col.clone());
+    d.text_styled(COLS[3] - 2.0, b, f, Align::Right, "sin IVA", face, monolith, lbl_col.clone());
+    d.text_styled(COLS[4] - 2.0, a, f, Align::Right, "Precio", face, monolith, lbl_col.clone());
+    d.text_styled(COLS[4] - 2.0, b, f, Align::Right, "con IVA", face, monolith, lbl_col.clone());
+    d.text_styled(COLS[5] - 2.0, one, f, Align::Right, "IVA %", face, monolith, lbl_col.clone());
+    d.text_styled(COLS[6] - 2.0, one, f, Align::Right, "Importe", face, monolith, lbl_col);
     y + h
 }
 
@@ -1211,6 +1345,8 @@ pub fn invoice(rec: &TicketRecord, logo: Option<&Logo>, opts: &InvoiceOpts) -> V
     let template = match opts.template.as_str() {
         "minimal" => "minimal",
         "classic" => "classic",
+        "nordic" => "nordic",
+        "monolith" => "monolith",
         _ => "executive",
     };
     let pal = Palette::from_hex(&opts.accent);
@@ -1225,11 +1361,17 @@ pub fn invoice(rec: &TicketRecord, logo: Option<&Logo>, opts: &InvoiceOpts) -> V
         pal: pal.clone(),
     };
     let y = d.sheet();
-    let y = head(&mut d, y, rec, logo, opts.copy);
+    let y = head(&mut d, y, rec, logo, opts.copy, opts.uppercase_name, &opts.header_note_extra);
     let y = customer(&mut d, y, rec);
     let mut table_top = table_head(&mut d, y, view);
     let mut y = table_top;
 
+    let combined_terms = match (opts.terms.trim(), opts.footer_note_extra.trim()) {
+        ("", "") => String::new(),
+        (a, "") => a.to_string(),
+        ("", b) => b.to_string(),
+        (a, b) => format!("{a}\n{b}"),
+    };
     // a reprint shows the VAT stored when the ticket was issued
     let vat = if rec.vat.is_empty() { compute(&rec.lines).vat } else { rec.vat.clone() };
     let words = rec.note.as_deref().unwrap_or_default();
@@ -1238,7 +1380,7 @@ pub fn invoice(rec: &TicketRecord, logo: Option<&Logo>, opts: &InvoiceOpts) -> V
     let tail = totals(&mut Doc::scratch(), 0.0, rec, &vat, view).max(note_and_iban(&mut Doc::scratch(), 0.0, words, iban));
     let terms_h = {
         let f = font(8.0, false);
-        let n = wrap(opts.terms.trim(), f, RIGHT - LEFT).len();
+        let n = wrap(combined_terms.trim(), f, RIGHT - LEFT).len();
         if n == 0 { 0.0 } else { n as f32 * f.lead() + 5.0 }
     };
     let row_pad = if rec.lines.len() <= 20 { 1.7 } else { ROW_PAD };
@@ -1263,7 +1405,7 @@ pub fn invoice(rec: &TicketRecord, logo: Option<&Logo>, opts: &InvoiceOpts) -> V
         // Extend the clean architectural table rhythm down to the summary dock
         // so short bills look balanced and composed instead of empty at the bottom.
         let anchor_y = (BOTTOM - terms_h - tail - GAP - 5.0).max(y);
-        if template == "minimal" {
+        if template == "minimal" || template == "monolith" {
             d.rect_rgb(LEFT, table_top, RIGHT - LEFT, anchor_y - table_top, None, Some(pal.border), 0.0);
         } else if template == "executive" {
             if anchor_y > y + 4.0 {
@@ -1279,7 +1421,7 @@ pub fn invoice(rec: &TicketRecord, logo: Option<&Logo>, opts: &InvoiceOpts) -> V
     }
     let under = note_and_iban(&mut d, y + GAP, words, iban);
     let y = totals(&mut d, y + GAP, rec, &vat, view).max(under);
-    terms(&mut d, y, &opts.terms);
+    terms(&mut d, y, &combined_terms);
 
     let n = d.sheets.len();
     // Only show "Página X de N" on multi-page invoices; single-page bills stay clutter-free.
@@ -2407,6 +2549,7 @@ mod tests {
                 font: font_name.into(),
                 accent: accent.into(),
                 iban: "ES12 3456 7890 1234 5678 9012".into(),
+                ..InvoiceOpts::default()
             };
             let sheets = invoice(&rec, None, &opts);
             assert_eq!(sheets.len(), 1);
@@ -2477,6 +2620,7 @@ mod tests {
                     font: font_name.into(),
                     accent: accent.into(),
                     iban: "ES12 3456 7890 1234 5678 9012".into(),
+                    ..InvoiceOpts::default()
                 };
                 let s = &invoice(&demo, None, &opts)[0];
                 std::fs::write(dir.join(file), render_svg(s)).unwrap();
@@ -2559,5 +2703,28 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         assert!(std::fs::read(&out).unwrap().starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn all_five_templates_and_custom_overrides_render_cleanly() {
+        let rec = sample(&Settings::default());
+        for tpl in BUILTIN_TEMPLATES {
+            let opts = InvoiceOpts {
+                template: (*tpl).into(),
+                accent: "#111111".into(),
+                font: "editorial".into(),
+                header_note_extra: "Distribuidor oficial".into(),
+                footer_note_extra: "Condiciones especiales".into(),
+                uppercase_name: true,
+                ..InvoiceOpts::default()
+            };
+            let sheets = invoice(&rec, None, &opts);
+            assert_eq!(sheets.len(), 1, "template {tpl} should fit on 1 page");
+            let pdf = to_pdf(&sheets, &format!("TEST-{tpl}"));
+            assert!(pdf.starts_with(b"%PDF-"), "valid PDF for {tpl}");
+            let t = texts(&sheets);
+            assert!(t.iter().any(|s| s.contains("Distribuidor oficial")));
+            assert!(t.iter().any(|s| s.contains("Condiciones especiales")));
+        }
     }
 }

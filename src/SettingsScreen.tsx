@@ -3,6 +3,7 @@ import { BadgeCheck, CreditCard, Download, FileText, FolderOpen, HardDrive, Hist
 import { call, native } from './api';
 import { dateTime, fmt, parseMoney, rate, VAT_RATES } from './format';
 import { errorText, printerStateText, tr, warningText, type Lang } from './i18n';
+import type { LicenseState } from './License';
 import { LanTab } from './Lan';
 import { loadImage, rasterize, type LogoMode } from './logo';
 import { DayCells, MachinesTab } from './MachinesTab';
@@ -63,9 +64,10 @@ interface Props {
   updates: Updates;
   me: User;
   onMe: (u: User) => void;
+  licenseState?: LicenseState | null;
 }
 
-export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved, logo, onLogo, lang, onLang, version, updates, me, onMe }: Props) {
+export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved, logo, onLogo, lang, onLang, version, updates, me, onMe, licenseState }: Props) {
   const toast = useToast();
   const [d, setD] = useState<Settings>(settings);
   const [tab, setTab] = useState<SettingsTab>(request.tab);
@@ -330,19 +332,20 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
     }
   };
 
+  const hidden = new Set(licenseState?.hiddenSections ?? []);
   const tabs: { id: SettingsTab; label: string; icon: typeof Store }[] = [
     { id: 'shop', label: tr('Comercio', 'Shop'), icon: Store },
     { id: 'sale', label: tr('Venta', 'Sale'), icon: ShoppingBag },
     { id: 'machines', label: tr('Máquinas', 'Machines'), icon: CreditCard },
     { id: 'ticket', label: tr('Ticket', 'Ticket'), icon: ReceiptText },
     { id: 'printer', label: tr('Impresora', 'Printer'), icon: Printer },
-    { id: 'bills', label: tr('Facturas', 'Invoices'), icon: FileText },
-    { id: 'repairs', label: tr('Reparaciones', 'Repairs'), icon: Wrench },
+    ...(!hidden.has('invoices') ? [{ id: 'bills' as SettingsTab, label: tr('Facturas', 'Invoices'), icon: FileText }] : []),
+    ...(!hidden.has('repairs') ? [{ id: 'repairs' as SettingsTab, label: tr('Reparaciones', 'Repairs'), icon: Wrench }] : []),
     { id: 'mail', label: tr('Enviar tickets', 'Send tickets'), icon: Mail },
     { id: 'users', label: tr('Usuarios', 'Users'), icon: UsersIcon },
-    { id: 'lan', label: tr('Cajas', 'Tills'), icon: Network },
+    ...(!hidden.has('lan') ? [{ id: 'lan' as SettingsTab, label: tr('Cajas', 'Tills'), icon: Network }] : []),
     { id: 'data', label: tr('Datos y copias', 'Data & backups'), icon: HardDrive },
-    { id: 'verifactu', label: 'VERI*FACTU', icon: BadgeCheck },
+    ...(!hidden.has('verifactu') ? [{ id: 'verifactu' as SettingsTab, label: 'VERI*FACTU', icon: BadgeCheck }] : []),
   ];
 
   const selected = printers?.find((p) => p.name === d.printerName);
@@ -635,11 +638,13 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
               >
                 <Segmented
                   value={d.ticketStyle === 'classic' ? 'classic' : 'modern'}
-                  onChange={(v) => set('ticketStyle', v)}
-                  options={[
-                    { value: 'modern', label: tr('Moderno (diseño limpio)', 'Modern (clean design)') },
-                    { value: 'classic', label: tr('Clásico (texto)', 'Classic (text)') },
-                  ]}
+                  onChange={(v) => set('ticketStyle', v as 'modern' | 'classic')}
+                  options={(
+                    [
+                      { value: 'modern' as const, label: tr('Moderno (diseño limpio)', 'Modern (clean design)') },
+                      { value: 'classic' as const, label: tr('Clásico (texto)', 'Classic (text)') },
+                    ]
+                  ).filter((o) => !licenseState?.ticketStyles?.length || licenseState.ticketStyles.includes(o.value))}
                 />
               </Field>
               <Field
@@ -1147,17 +1152,29 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
                 <h2>{tr('Diseño y tipografía A4', 'A4 design & typography')}</h2>
                 <Field
                   label={tr('Diseño de hoja A4', 'A4 sheet design')}
-                  hint={tr('Tres diseños limpios de página completa en blanco y negro por defecto (color opcional abajo).', 'Three clean full-page designs in black & white by default (optional color below).')}
+                  hint={tr('Diseños limpios de página completa en blanco y negro por defecto (color opcional abajo).', 'Clean full-page designs in black & white by default (optional color below).')}
                 >
-                  <Segmented
-                    value={d.billTemplate ?? 'executive'}
-                    onChange={(v) => set('billTemplate', v)}
-                    options={[
+                  <div className="segmented" style={{ flexWrap: 'wrap', gap: 4 }}>
+                    {[
                       { value: 'executive', label: tr('Editorial Suizo', 'Swiss Editorial') },
                       { value: 'minimal', label: tr('Atelier Clásico', 'Classic Atelier') },
                       { value: 'classic', label: tr('Contemporáneo', 'Contemporary') },
-                    ]}
-                  />
+                      { value: 'nordic', label: tr('Nórdico Puro', 'Pure Nordic') },
+                      { value: 'monolith', label: tr('Corporativo', 'Corporate') },
+                      ...(licenseState?.customTemplates ?? []).map((ct) => ({ value: ct.id, label: ct.name })),
+                    ]
+                      .filter((o) => !licenseState?.billTemplates?.length || licenseState.billTemplates.includes(o.value))
+                      .map((o) => (
+                        <button
+                          key={o.value}
+                          type="button"
+                          className={(d.billTemplate ?? 'executive') === o.value ? 'on' : ''}
+                          onClick={() => set('billTemplate', o.value)}
+                        >
+                          {o.label}
+                        </button>
+                      ))}
+                  </div>
                 </Field>
                 <Field
                   label={tr('Tipografía de facturas A4', 'A4 invoice font')}

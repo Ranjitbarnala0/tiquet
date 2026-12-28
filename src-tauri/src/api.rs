@@ -109,6 +109,10 @@ fn route(st: &AppState, cmd: &str, a: Value) -> Result<Value> {
             return fail(e);
         }
     }
+    // remote policy enforcement: hard-lock screen or hidden module restrictions
+    if let Some(e) = crate::license::feature_refusal(&st.conn(), cmd) {
+        return fail(e);
+    }
     // a PC that works with the main till: everything but its own printer,
     // folders and screen is answered there
     if st.remote().is_some() && state::caller().is_none() {
@@ -430,7 +434,7 @@ fn here(st: &AppState, cmd: &str, a: Value) -> Result<Value> {
             let logo = tickets::logo_for(&conn, &rec)?;
             let s = settings::load(&conn)?;
             // as the customer got it; a reprint adds COPIA, which the screen says
-            Ok(json!({ "sheets": crate::invoice::invoice(&rec, logo.as_ref(), &crate::invoice::InvoiceOpts::of(&s, false)) }))
+            Ok(json!({ "sheets": crate::invoice::invoice(&rec, logo.as_ref(), &crate::license::effective_invoice_opts(&conn, &s, false)) }))
         }
         // the ticket for the customer's phone or inbox, as text and as PDF
         "tickets.text" => {
@@ -445,7 +449,7 @@ fn here(st: &AppState, cmd: &str, a: Value) -> Result<Value> {
                 let conn = st.conn();
                 let rec = tickets::load(&conn, id(&a)?)?;
                 let logo = tickets::logo_for(&conn, &rec)?;
-                share::save_pdf(&rec, &settings::load(&conn)?, logo.as_ref())?
+                share::save_pdf_with_conn(&conn, &rec, &settings::load(&conn)?, logo.as_ref())?
             };
             let copied = flag(&a, "copy", false) && st.desktop() && os::copy_file(&path);
             if flag(&a, "reveal", false) && st.desktop() {
@@ -481,13 +485,19 @@ fn here(st: &AppState, cmd: &str, a: Value) -> Result<Value> {
             };
             match account {
                 Ok(acc) => {
-                    let pdf = share::pdf(&rec, &s, logo.as_ref());
+                    let pdf = {
+                        let conn = st.conn();
+                        share::pdf_with_conn(&conn, &rec, &s, logo.as_ref())
+                    };
                     acc.send(&rec.shop.name, &to, &share::subject(&rec), &share::email_body(&rec), Some((share::file_name_of(&rec), pdf)))?;
                     log::info(format!("ticket {} emailed by {}", rec.number, me.name));
                     Ok(json!({ "sent": true }))
                 }
                 Err(e) if e.0 == "E_MAIL_SETUP" => {
-                    let path = share::save_pdf(&rec, &s, logo.as_ref())?;
+                    let path = {
+                        let conn = st.conn();
+                        share::save_pdf_with_conn(&conn, &rec, &s, logo.as_ref())?
+                    };
                     let url = share::mailto_url(&to, &share::subject(&rec), &share::email_body(&rec));
                     let opened = st.desktop() && os::handles("mailto") && os::open(&url);
                     let copied = st.desktop() && os::copy_file(&path);
@@ -1500,7 +1510,7 @@ fn invoice_preview(st: &AppState, a: DraftIn) -> Result<Value> {
         tax_label: a.tax_label.unwrap_or_default(),
         tax_note: a.tax_note.unwrap_or_default(),
     };
-    let sheets = crate::invoice::invoice(&rec, logo.as_ref(), &crate::invoice::InvoiceOpts::of(&s, false));
+    let sheets = crate::invoice::invoice(&rec, logo.as_ref(), &crate::license::effective_invoice_opts(&conn, &s, false));
     Ok(json!({ "sheets": sheets, "number": number, "totals": totals }))
 }
 
@@ -1685,7 +1695,7 @@ fn print_as(st: &AppState, rec: &TicketRecord, s: &Settings, logo: Option<&Logo>
             return print_as(st, rec, s, logo, at_sale, false).map(|w| Some(w.filter(|w| w.starts_with("W_SAVED:")).unwrap_or_else(|| "W_A4_AS_TICKET".into())));
         }
         let (attempt, copy) = tickets::begin_print(&st.conn(), rec.id, false)?;
-        let sheets = crate::invoice::invoice(rec, logo, &crate::invoice::InvoiceOpts::of(s, copy));
+        let sheets = crate::invoice::invoice(rec, logo, &crate::license::effective_invoice_opts(&st.conn(), s, copy));
         let out = printer::send_sheets(&st.sink, s, &rec.number, &sheets);
         // The usual A4 printer is no longer in Windows (unplugged from the
         // PC for good, or renamed): nothing was sent, so the bill comes out
@@ -1994,7 +2004,7 @@ fn printer_test(st: &AppState, t: TestIn) -> Result<Value> {
     let logo = settings::logo(&st.conn())?;
     // the A4 printer for invoices, with a page that says it is a test
     if t.kind == "a4" {
-        let sheets = crate::invoice::invoice(&crate::invoice::sample(&s), logo.as_ref(), &crate::invoice::InvoiceOpts::of(&s, false));
+        let sheets = crate::invoice::invoice(&crate::invoice::sample(&s), logo.as_ref(), &crate::license::effective_invoice_opts(&st.conn(), &s, false));
         let warning = printer::send_sheets(&st.sink, &s, "prueba A4", &sheets)?;
         return Ok(json!({ "warning": warning }));
     }

@@ -28,6 +28,15 @@ pub fn text(rec: &TicketRecord, s: &Settings) -> String {
     t
 }
 
+pub fn pdf_with_conn(conn: &rusqlite::Connection, rec: &TicketRecord, s: &Settings, logo: Option<&Logo>) -> Vec<u8> {
+    if rec.is_bill() {
+        let opts = crate::license::effective_invoice_opts(conn, s, copy(rec));
+        return crate::invoice::to_pdf(&crate::invoice::invoice(rec, logo, &opts), &rec.number);
+    }
+    let s2 = Settings { ticket_style: crate::license::effective_ticket_style(conn, s), ..s.clone() };
+    pdf(rec, &s2, logo)
+}
+
 // a full invoice is an A4 page, like any invoice; a ticket keeps its own shape
 pub fn pdf(rec: &TicketRecord, s: &Settings, logo: Option<&Logo>) -> Vec<u8> {
     if rec.is_bill() {
@@ -56,6 +65,12 @@ pub fn file_name_of(rec: &TicketRecord) -> String {
 
 // Documents\Tiquet\Tickets\Ticket-T2026-000001.pdf, and the invoices in
 // Documents\Tiquet\Facturas
+pub fn save_pdf_with_conn(conn: &rusqlite::Connection, rec: &TicketRecord, s: &Settings, logo: Option<&Logo>) -> crate::error::Result<PathBuf> {
+    let dir = crate::backup::documents().join(if rec.is_bill() { "Facturas" } else { "Tickets" });
+    std::fs::create_dir_all(&dir)?;
+    Ok(write_free(&dir.join(file_name_of(rec)), &pdf_with_conn(conn, rec, s, logo))?)
+}
+
 pub fn save_pdf(rec: &TicketRecord, s: &Settings, logo: Option<&Logo>) -> crate::error::Result<PathBuf> {
     let dir = crate::backup::documents().join(if rec.is_bill() { "Facturas" } else { "Tickets" });
     std::fs::create_dir_all(&dir)?;

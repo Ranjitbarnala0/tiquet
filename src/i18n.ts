@@ -125,6 +125,18 @@ const errors: Record<string, [string, string]> = {
     'Este PC aún no ha comprobado su licencia. Conéctalo a internet y pulsa Comprobar, arriba.',
     'This PC has not checked its licence yet. Connect it to the internet and press Check, at the top.',
   ],
+  E_LICENSE_EXPIRED: [
+    'La suscripción de Tiquet ha caducado en este PC. Contacta con soporte para reactivarla.',
+    'The Tiquet subscription has expired on this PC. Contact support to reactivate it.',
+  ],
+  E_LICENSE_HARD_LOCK: [
+    'Tiquet está bloqueado en este PC. Contacta con soporte para desbloquearlo.',
+    'Tiquet is locked on this PC. Contact support to unlock it.',
+  ],
+  E_FEATURE_DISABLED: [
+    'Esta sección no está activa en el plan de esta tienda.',
+    'This section is not enabled on this shop plan.',
+  ],
   E_NO_A4_PRINTER: ['Este PC no tiene impresora A4 para facturas. Elígela en Ajustes › Facturas.', 'This PC has no A4 printer for invoices. Choose one in Settings › Invoices.'],
   E_PRINTER_MISSING: ['La impresora «{s}» no está instalada en este equipo', 'The printer "{s}" is not installed on this computer'],
   E_PRINTER_VIRTUAL: [

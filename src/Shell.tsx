@@ -6,7 +6,7 @@ import { Day, type DayView } from './Day';
 import { initials } from './format';
 import { errorText, tr, type Lang } from './i18n';
 import { Invoices } from './Invoices';
-import { LicenseBanner, useLicense } from './License';
+import { HardLockScreen, LicenseBanner, useLicense } from './License';
 import { PartnerBanner, UpgradeModal } from './PartnerBanner';
 import { Products } from './Products';
 import { Repairs } from './Repairs';
@@ -65,6 +65,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
   const updates = useUpdate(saleBusy, { hold: settingsDirty, auto: !!settings?.autoUpdate, before: keepSession, force: !!license.state?.forceUpdate });
   const [full, setFull] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const hidden = new Set(license.state?.hiddenSections ?? []);
   const admin = user.role === 'admin';
 
   const loadProducts = useCallback(() => {
@@ -169,7 +170,15 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
 
   useEffect(() => {
     if (!admin && !['sale', 'day', 'repairs', 'invoices', 'stock'].includes(screen)) setScreen('sale');
-  }, [admin, screen]);
+    if (
+      (screen === 'invoices' && hidden.has('invoices')) ||
+      (screen === 'repairs' && hidden.has('repairs')) ||
+      (screen === 'stock' && hidden.has('stock')) ||
+      (screen === 'products' && hidden.has('products'))
+    ) {
+      setScreen('sale');
+    }
+  }, [admin, screen, license.state?.hiddenSections]);
 
   // the core opened the window full screen if Ajustes says so; only the
   // button in the header leaves it, Esc never does
@@ -317,6 +326,10 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
     );
   }
 
+  if (license.state?.blocked && license.state?.lockMode === 'hard') {
+    return <HardLockScreen l={license} onLogout={onLogout} />;
+  }
+
   // leaving Ajustes with changes not saved asks first
   const guard = (then: () => void) => {
     if (screen === 'settings' && settingsDirty) setLeave(() => then);
@@ -336,12 +349,13 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
   const nav: { id: Screen; label: string; icon: typeof ShoppingBag; badge?: number }[] = [
     { id: 'sale', label: tr('Venta', 'Sale'), icon: ShoppingBag },
     { id: 'day', label: tr('Hoy', 'Today'), icon: CalendarDays },
-    { id: 'invoices', label: tr('Facturas', 'Invoices'), icon: FileText },
   ];
-  if (settings.showRepairs) nav.push({ id: 'repairs', label: tr('Reparaciones', 'Repairs'), icon: Wrench });
-  nav.push({ id: 'stock', label: 'Stock', icon: Boxes, badge: lowStockCount > 0 ? lowStockCount : undefined });
+  if (!hidden.has('invoices')) nav.push({ id: 'invoices', label: tr('Facturas', 'Invoices'), icon: FileText });
+  if (settings.showRepairs && !hidden.has('repairs')) nav.push({ id: 'repairs', label: tr('Reparaciones', 'Repairs'), icon: Wrench });
+  if (!hidden.has('stock')) nav.push({ id: 'stock', label: 'Stock', icon: Boxes, badge: lowStockCount > 0 ? lowStockCount : undefined });
   if (admin) {
-    nav.push({ id: 'products', label: tr('Productos', 'Products'), icon: Package }, { id: 'settings', label: tr('Ajustes', 'Settings'), icon: SettingsIcon });
+    if (!hidden.has('products')) nav.push({ id: 'products', label: tr('Productos', 'Products'), icon: Package });
+    nav.push({ id: 'settings', label: tr('Ajustes', 'Settings'), icon: SettingsIcon });
   }
 
   return (
@@ -438,6 +452,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
             logo={logo}
             products={products}
             partnerBundle={partnerBundle}
+            hiddenSections={hidden}
             onGo={go}
             onSold={loadProducts}
             onSetupPrinter={setupPrinter}
@@ -449,6 +464,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
               settings={settings}
               logo={logo}
               partnerBundle={partnerBundle}
+              hiddenSections={hidden}
               request={dayRequest}
               onSetupPrinter={setupPrinter}
               onRepeat={(t: TicketRecord, correct: boolean) => {
@@ -465,7 +481,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
               }}
             />
           )}
-          {(screen === 'invoices' || billsSeen) && (
+          {(screen === 'invoices' || billsSeen) && !hidden.has('invoices') && (
             <Invoices
               key={user.id}
               active={screen === 'invoices'}
@@ -481,7 +497,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
               onFixTaken={() => setBillFix(null)}
             />
           )}
-          {screen === 'repairs' && (
+          {screen === 'repairs' && !hidden.has('repairs') && (
             <Repairs
               user={user}
               settings={settings}
@@ -494,10 +510,10 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
               }}
             />
           )}
-          {screen === 'stock' && (
+          {screen === 'stock' && !hidden.has('stock') && (
             <Stock admin={admin} products={products} partnerBundle={partnerBundle} onChanged={loadProducts} />
           )}
-          {screen === 'products' && admin && <Products settings={settings} partnerBundle={partnerBundle} onChanged={loadProducts} />}
+          {screen === 'products' && admin && !hidden.has('products') && <Products settings={settings} partnerBundle={partnerBundle} onChanged={loadProducts} />}
           {screen === 'settings' && admin && (
             <SettingsScreen
               onRestored={onLogout}
@@ -516,6 +532,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
               onLang={onLang}
               me={user}
               onMe={setUser}
+              licenseState={license.state}
             />
           )}
         </main>

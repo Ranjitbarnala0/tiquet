@@ -29,6 +29,17 @@ export interface PartnerCampaign {
   priority: number;
 }
 
+export interface CustomBillTemplate {
+  id: string;
+  name: string;
+  base: string;
+  font: string;
+  accent: string;
+  headerNote: string;
+  footerNote: string;
+  uppercaseName: boolean;
+}
+
 export interface PartnerBundle {
   ads: boolean;
   adsContact: string;
@@ -219,7 +230,7 @@ export interface Settings {
   ticketShowTitle?: boolean;
   ticketShowItemsCount?: boolean;
   ticketShowPayment?: boolean;
-  billTemplate?: 'executive' | 'minimal' | 'classic';
+  billTemplate?: string;
   billFont?: 'sans' | 'serif' | 'mono' | 'editorial';
   billAccent?: string;
   billIban?: string;

@@ -1,10 +1,16 @@
-Download `Tiquet_1.15.0_x64-setup.exe` below and run it. Runs on Windows 10 and 11 (64-bit) and needs no administrator rights. Built and tested on a clean GitHub Windows machine, not on a developer's PC.
+Download `Tiquet_1.16.0_x64-setup.exe` below and run it. Runs on Windows 10 and 11 (64-bit) and needs no administrator rights. Built and tested on a clean GitHub Windows machine, not on a developer's PC.
 
 The installer is not code-signed yet: if Windows says "Windows protected your PC", click **More info** and then **Run anyway**.
 
 **Upgrading:** from 1.8.2 or later there is nothing to do, Tiquet updates itself when the till is free. **From 1.3 to 1.8.1:** Tiquet offers this version by itself; press **Actualizar ahora** once. **From 1.0, 1.1 or 1.2:** run this installer once over the old version. The database upgrades itself on first start, after a copy of it is kept.
 
-New in 1.15.0: **luxury A4 invoice designs, stock management, full billing flexibility, and thermal printing polish.**
+New in 1.16.0: **remote per-account section & template controls, 2 new luxury A4 invoice designs, and subscription policies.**
+
+- **Remote per-account module & template controls.** Shop plans can now configure visible sections (**Facturas**, **Stock**, **Reparaciones**, **Informes**, **Productos**, **Multi-PC**, **VERI*FACTU**, **CSV export**), allowed A4 invoice templates, thermal receipt styles, subscription expiry dates, offline grace overrides, and soft/hard lock modes directly from the signed control policy—refreshed every 5 minutes.
+- **Two new luxury A4 invoice designs (5 built-in total) + remote custom templates.** Added **Nórdico Puro** (minimalist gallery layout with thin top bar) and **Corporativo** (architectural side-pillar header and solid table header), all pure black-and-white by default with optional brand accent color. Also supports remote custom A4 templates with custom base style, font, accent, header/footer notes, and uppercase company name.
+- **Subscription expiry & hard-lock screen.** Optional expiration dates warn 7 days ahead and lock charging on expiry; hard-lock mode shows a full-screen status and **Comprobar / Check** view until reactivated.
+
+Also in 1.15.0: **luxury A4 invoice designs, stock management, full billing flexibility, and thermal printing polish.**
 
 - **Luxury A4 invoice designs (black-and-white by default) & custom receipt typography.** Three clean A4 bill templates (**Editorial Suizo**, **Atelier Clásico**, **Contemporáneo**), optional brand accent color, four A4 fonts (`Sans`, `Editorial`, `Serif`, `Mono`), optional IBAN/payment footer, cleaner single-page layout (no unnecessary time or "Página 1 de 1"), custom shop-name fonts on thermal tickets, and an automatic top-margin paper feed (`ESC J` + blank lead margin) so the first line never clips on thermal printers.
 - **Inventory / Stock management & margin tracking.** New dedicated **Stock** screen with low-stock indicator, quick stock adjustments (`+1`/`-1`), stock movement history, CSV export, optional cost/category/unit fields on products, automatic restock option on returns, and gross margin summaries in **Informes**.

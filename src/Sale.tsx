@@ -326,6 +326,7 @@ interface Props {
   logo: Logo | null;
   products: Product[];
   partnerBundle: PartnerBundle;
+  hiddenSections?: Set<string>;
   onGo?: (to: 'sale' | 'day' | 'invoices' | 'repairs' | 'stock' | 'products' | 'settings') => void;
   onSold: () => void;
   onSetupPrinter?: () => void;
@@ -447,7 +448,7 @@ function MachinePick({ machines, first, cents, onPick, onClose }: { machines: Ma
   );
 }
 
-export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, logo, products, partnerBundle, onGo, onSold, onSetupPrinter, onBusy }: Props) {
+export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, logo, products, partnerBundle, hiddenSections, onGo, onSold, onSetupPrinter, onBusy }: Props) {
   const toast = useToast();
   const [restored] = useState(() => storedCart(cartKey));
   const [lines, setLines] = useState<CartLine[]>(restored.lines);
@@ -1425,12 +1426,14 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
                   <b>{tr('Mostrador · Resumen rápido', 'Counter · Quick desk')}</b>
                 </div>
                 <div className="desk-stats">
-                  <button type="button" className={`desk-stat${desk.lowStock > 0 ? ' warn' : ''}`} onClick={() => onGo?.('stock')}>
-                    <Package size={15} />
-                    <span>{tr('Bajo stock', 'Low stock')}</span>
-                    <b>{desk.lowStock}</b>
-                  </button>
-                  {settings.showRepairs && (
+                  {!hiddenSections?.has('stock') && (
+                    <button type="button" className={`desk-stat${desk.lowStock > 0 ? ' warn' : ''}`} onClick={() => onGo?.('stock')}>
+                      <Package size={15} />
+                      <span>{tr('Bajo stock', 'Low stock')}</span>
+                      <b>{desk.lowStock}</b>
+                    </button>
+                  )}
+                  {settings.showRepairs && !hiddenSections?.has('repairs') && (
                     <button type="button" className={`desk-stat${desk.readyRepairs > 0 ? ' ok' : ''}`} onClick={() => onGo?.('repairs')}>
                       <Wrench size={15} />
                       <span>{tr('Rep. listas', 'Ready repairs')}</span>
@@ -1450,10 +1453,12 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
           <div className="desk-dock compact">
             {settings.showCounterDesk !== false && (
               <div className="desk-mini-stats">
-                <button type="button" onClick={() => onGo?.('stock')}>
-                  <Package size={13} /> {desk.lowStock}
-                </button>
-                {settings.showRepairs && (
+                {!hiddenSections?.has('stock') && (
+                  <button type="button" onClick={() => onGo?.('stock')}>
+                    <Package size={13} /> {desk.lowStock}
+                  </button>
+                )}
+                {settings.showRepairs && !hiddenSections?.has('repairs') && (
                   <button type="button" onClick={() => onGo?.('repairs')}>
                     <Wrench size={13} /> {desk.readyRepairs}
                   </button>
@@ -1806,7 +1811,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
             </button>
           )}
 
-          {lines.length > 0 && (
+          {lines.length > 0 && !hiddenSections?.has('invoices') && (
             <div className="till-client-row">
               <button
                 type="button"

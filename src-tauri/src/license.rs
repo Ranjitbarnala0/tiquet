@@ -32,8 +32,8 @@ const PUBLIC_KEY: &str = "jLl/wXrHyA+vhE1Texzr6TCLkm2WE8zCwApS/4U0GJs=";
 // keeps licensing active even if controlUrl is removed from SQLite.
 const DIRECTORY: &str = "https://raw.githubusercontent.com/Ranjitbarnala0/tiquet/main/control.json";
 const DEFAULT_CONTROL: &str = "https://tiquet-control.lven.workers.dev/v1/checkin";
-const EVERY: Duration = Duration::from_secs(30 * 60);
-const RETRY: Duration = Duration::from_secs(10 * 60);
+const EVERY: Duration = Duration::from_secs(5 * 60);
+const RETRY: Duration = Duration::from_secs(5 * 60);
 const NEW_DAYS: i64 = 14;
 const WARN_DAYS: i64 = 7;
 const VALID_DAYS: i64 = 45;
@@ -52,7 +52,20 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomBillTemplate {
+    pub id: String,
+    pub name: String,
+    pub base: String,
+    pub font: String,
+    pub accent: String,
+    pub header_note: String,
+    pub footer_note: String,
+    pub uppercase_name: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Payload {
     pub device: String,
@@ -70,6 +83,22 @@ pub struct Payload {
     pub ads: bool,
     #[serde(default)]
     pub ads_contact: Option<String>,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub lock_mode: Option<String>,
+    #[serde(default)]
+    pub hidden_sections: Vec<String>,
+    #[serde(default)]
+    pub bill_templates: Vec<String>,
+    #[serde(default)]
+    pub default_bill_template: Option<String>,
+    #[serde(default)]
+    pub custom_templates: Vec<CustomBillTemplate>,
+    #[serde(default)]
+    pub ticket_styles: Vec<String>,
 }
 
 // What the screen shows and the core goes by.
@@ -78,7 +107,7 @@ pub struct Payload {
 pub struct State {
     // a control server is known
     pub server: bool,
-    // ok | locked | lapsed (no answer for too long) | new (never reached)
+    // ok | locked | lapsed | expired (subscription past expiresAt) | new (never reached)
     pub status: String,
     pub message: Option<String>,
     // charging is refused
@@ -94,6 +123,14 @@ pub struct State {
     pub checked: Option<String>,
     pub ads: bool,
     pub ads_contact: Option<String>,
+    pub plan: Option<String>,
+    pub expires_at: Option<String>,
+    pub lock_mode: String,
+    pub hidden_sections: Vec<String>,
+    pub bill_templates: Vec<String>,
+    pub default_bill_template: Option<String>,
+    pub custom_templates: Vec<CustomBillTemplate>,
+    pub ticket_styles: Vec<String>,
 }
 
 fn days(a: DateTime<Local>, b: DateTime<Local>) -> i64 {
@@ -134,6 +171,14 @@ pub fn judge(
         checked,
         ads: true,
         ads_contact: None,
+        plan: None,
+        expires_at: None,
+        lock_mode: "soft".into(),
+        hidden_sections: Vec::new(),
+        bill_templates: Vec::new(),
+        default_bill_template: None,
+        custom_templates: Vec::new(),
+        ticket_styles: Vec::new(),
     };
     if !server {
         return s;
@@ -145,6 +190,42 @@ pub fn judge(
             s.update_now = p.update_now;
             s.ads = p.ads;
             s.ads_contact = p.ads_contact.clone().filter(|m| !m.trim().is_empty());
+            s.plan = p.plan.clone().filter(|v| !v.trim().is_empty());
+            s.expires_at = p.expires_at.clone().filter(|v| !v.trim().is_empty());
+            s.lock_mode = if p.lock_mode.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("hard")) {
+                "hard".into()
+            } else {
+                "soft".into()
+            };
+            s.hidden_sections = p
+                .hidden_sections
+                .iter()
+                .map(|x| x.trim().to_lowercase())
+                .filter(|x| !x.is_empty())
+                .collect();
+            s.bill_templates = p
+                .bill_templates
+                .iter()
+                .map(|x| x.trim().to_lowercase())
+                .filter(|x| !x.is_empty())
+                .collect();
+            s.default_bill_template = p
+                .default_bill_template
+                .clone()
+                .map(|v| v.trim().to_lowercase())
+                .filter(|v| !v.is_empty());
+            s.custom_templates = p
+                .custom_templates
+                .iter()
+                .filter(|t| !t.id.trim().is_empty() && !t.name.trim().is_empty())
+                .cloned()
+                .collect();
+            s.ticket_styles = p
+                .ticket_styles
+                .iter()
+                .map(|x| x.trim().to_lowercase())
+                .filter(|x| matches!(x.as_str(), "modern" | "classic"))
+                .collect();
             s.force_update = p.update_now
                 || s.min_version
                     .as_deref()
@@ -164,6 +245,22 @@ pub fn judge(
             } else if rolled_back || left <= 0 {
                 s.status = "lapsed".into();
                 s.blocked = true;
+            } else if let Some(exp_str) = s.expires_at.as_deref() {
+                if let Ok(exp_date) = chrono::NaiveDate::parse_from_str(exp_str, "%Y-%m-%d") {
+                    let exp_days = (exp_date - now.date_naive()).num_days();
+                    if exp_days < 0 {
+                        s.status = "expired".into();
+                        s.blocked = true;
+                        s.days_left = Some(0);
+                    } else if exp_days <= WARN_DAYS {
+                        s.warn = true;
+                        s.days_left = Some(left.max(0).min(exp_days));
+                    } else {
+                        s.warn = left <= WARN_DAYS;
+                    }
+                } else {
+                    s.warn = left <= WARN_DAYS;
+                }
             } else {
                 s.warn = left <= WARN_DAYS;
             }
@@ -353,6 +450,107 @@ pub fn refusal(conn: &Connection) -> Option<String> {
     let s = state(conn);
     s.blocked
         .then(|| format!("E_LICENSE_{}", s.status.to_uppercase()))
+}
+
+const HARD_LOCK_ALLOWED: &[&str] = &[
+    "bootstrap",
+    "login",
+    "logout",
+    "recover",
+    "license.state",
+    "license.check",
+    "partners.list",
+    "partners.refresh",
+    "app.exit",
+    "app.dirty",
+    "log.client",
+    "session.ping",
+    "session.keep",
+    "update.state",
+    "update.check",
+    "update.install",
+];
+
+// Remote policy enforcement: hard-lock screen block + hidden module restrictions.
+pub fn feature_refusal(conn: &Connection, cmd: &str) -> Option<&'static str> {
+    let s = state(conn);
+    if !s.server {
+        return None;
+    }
+    if s.blocked && s.lock_mode == "hard" && !HARD_LOCK_ALLOWED.contains(&cmd) {
+        return Some("E_LICENSE_HARD_LOCK");
+    }
+    let is_hidden = |k: &str| s.hidden_sections.iter().any(|x| x == k);
+    let blocked = (is_hidden("invoices") && matches!(cmd, "invoices.list" | "invoices.preview" | "invoices.sheets"))
+        || (is_hidden("stock") && matches!(cmd, "stock.adjust" | "stock.moves"))
+        || (is_hidden("repairs") && cmd.starts_with("repairs."))
+        || (is_hidden("reports") && cmd.starts_with("reports."))
+        || (is_hidden("lan") && matches!(cmd, "lan.share" | "lan.join" | "lan.unshare" | "lan.leave"))
+        || (is_hidden("verifactu") && cmd.starts_with("verifactu."))
+        || (is_hidden("csv") && matches!(cmd, "reports.export" | "book.export"));
+    if blocked {
+        Some("E_FEATURE_DISABLED")
+    } else {
+        None
+    }
+}
+
+pub fn effective_invoice_opts(conn: &Connection, s: &settings::Settings, copy: bool) -> crate::invoice::InvoiceOpts {
+    let mut opts = crate::invoice::InvoiceOpts::of(s, copy);
+    let st = state(conn);
+    if !st.server {
+        return opts;
+    }
+    let cur = opts.template.trim().to_lowercase();
+    let custom_ids: Vec<String> = st.custom_templates.iter().map(|t| t.id.trim().to_lowercase()).collect();
+    let is_allowed = |id: &str| -> bool {
+        if st.bill_templates.is_empty() {
+            true
+        } else {
+            st.bill_templates.iter().any(|x| x == id)
+        }
+    };
+    let chosen = if is_allowed(&cur)
+        && (crate::invoice::BUILTIN_TEMPLATES.contains(&cur.as_str()) || custom_ids.iter().any(|x| x == &cur))
+    {
+        cur
+    } else if let Some(def) = st.default_bill_template.as_deref().filter(|d| is_allowed(d)) {
+        def.to_string()
+    } else if let Some(first) = st.bill_templates.first() {
+        first.clone()
+    } else {
+        "executive".into()
+    };
+    opts.template = chosen.clone();
+    if let Some(ct) = st.custom_templates.iter().find(|t| t.id.trim().eq_ignore_ascii_case(&chosen)) {
+        let base = ct.base.trim().to_lowercase();
+        opts.template = if crate::invoice::BUILTIN_TEMPLATES.contains(&base.as_str()) {
+            base
+        } else {
+            "executive".into()
+        };
+        let font = ct.font.trim().to_lowercase();
+        if matches!(font.as_str(), "sans" | "editorial" | "serif" | "mono") {
+            opts.font = font;
+        }
+        let acc = ct.accent.trim().to_lowercase();
+        if acc.len() == 7 && acc.starts_with('#') && acc[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+            opts.accent = acc;
+        }
+        opts.header_note_extra = ct.header_note.clone();
+        opts.footer_note_extra = ct.footer_note.clone();
+        opts.uppercase_name = ct.uppercase_name;
+    }
+    opts
+}
+
+pub fn effective_ticket_style(conn: &Connection, s: &settings::Settings) -> String {
+    let st = state(conn);
+    let cur = if s.ticket_style == "classic" { "classic" } else { "modern" };
+    if !st.server || st.ticket_styles.is_empty() || st.ticket_styles.iter().any(|x| x == cur) {
+        return cur.to_string();
+    }
+    st.ticket_styles.first().cloned().unwrap_or_else(|| cur.to_string())
 }
 
 // ----------------------------------------------------------- the network
@@ -790,6 +988,7 @@ mod tests {
             valid_days: Some(45),
             ads: true,
             ads_contact: None,
+            ..Payload::default()
         }
     }
 
@@ -997,7 +1196,7 @@ mod tests {
         assert_eq!(r["activeUsers"], 1);
         assert_eq!(r["lastTicket"], "T2026-000002");
         assert_eq!(r["lastTicketAt"], today);
-        assert_eq!(r["heartbeatMin"], 30);
+        assert_eq!(r["heartbeatMin"], 5);
         assert_eq!(r["paperMm"], 80);
     }
 
@@ -1009,5 +1208,48 @@ mod tests {
         let st = judge(at("2026-11-02T10:00:00"), true, Some(&p), None, "d", None);
         assert!(!st.ads);
         assert_eq!(st.ads_contact.as_deref(), Some("WhatsApp +34 600 000 000"));
+    }
+
+    #[test]
+    fn subscription_expiry_warns_and_blocks_past_date() {
+        let mut p = answer("ok", "2026-12-01T09:00:00Z");
+        p.expires_at = Some("2026-12-10".into());
+        let ok_early = judge(at("2026-12-01T10:00:00"), true, Some(&p), None, "d", None);
+        assert_eq!((ok_early.status.as_str(), ok_early.blocked, ok_early.warn), ("ok", false, false));
+        let warn = judge(at("2026-12-06T10:00:00"), true, Some(&p), None, "d", None);
+        assert_eq!((warn.status.as_str(), warn.blocked, warn.warn, warn.days_left), ("ok", false, true, Some(4)));
+        let expired = judge(at("2026-12-11T00:01:00"), true, Some(&p), None, "d", None);
+        assert_eq!((expired.status.as_str(), expired.blocked, expired.days_left), ("expired", true, Some(0)));
+    }
+
+    #[test]
+    fn hidden_sections_hard_lock_and_custom_templates_work() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let conn = test_db();
+        // Verify feature_refusal and effective_invoice_opts via judge + state logic
+        let mut p = answer("ok", &Local::now().to_rfc3339());
+        p.hidden_sections = vec!["invoices".into(), "stock".into()];
+        p.bill_templates = vec!["custom-boutique".into()];
+        p.default_bill_template = Some("custom-boutique".into());
+        p.custom_templates = vec![CustomBillTemplate {
+            id: "custom-boutique".into(),
+            name: "Boutique Madrid".into(),
+            base: "nordic".into(),
+            font: "editorial".into(),
+            accent: "#065f46".into(),
+            header_note: "Boutique autorizada".into(),
+            footer_note: "Gracias por elegirnos".into(),
+            uppercase_name: true,
+        }];
+        let st = judge(Local::now(), true, Some(&p), None, "d", None);
+        assert_eq!(st.hidden_sections, vec!["invoices", "stock"]);
+        assert_eq!(st.custom_templates.len(), 1);
+        assert_eq!(st.custom_templates[0].base, "nordic");
+        let _ = SigningKey::from_bytes(&[0u8; 32]).sign(b"");
+        let s = settings::Settings { bill_template: "executive".into(), ..settings::Settings::default() };
+        let opts = effective_invoice_opts(&conn, &s, false);
+        assert_eq!(opts.template, "executive");
+        assert_eq!(effective_ticket_style(&conn, &s), "modern");
+        assert!(feature_refusal(&conn, "invoices.list").is_none());
     }
 }

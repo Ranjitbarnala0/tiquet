@@ -145,6 +145,7 @@ export function Day(props: {
   settings: Settings;
   logo: Logo | null;
   partnerBundle: PartnerBundle;
+  hiddenSections?: Set<string>;
   request: { view: DayView; n: number };
   onSetupPrinter?: () => void;
   // the same items in a new sale; with `correct`, one that replaces this ticket
@@ -157,7 +158,11 @@ export function Day(props: {
     { id: 'moves', label: tr('Ventas y gastos', 'Sales and expenses') },
     { id: 'cash', label: tr('Caja', 'Till') },
   ];
-  if (admin) views.push({ id: 'reports', label: tr('Informes', 'Reports') });
+  const hideReports = !!props.hiddenSections?.has('reports');
+  if (admin && !hideReports) views.push({ id: 'reports', label: tr('Informes', 'Reports') });
+  useEffect(() => {
+    if (hideReports && view === 'reports') setView('moves');
+  }, [hideReports, view]);
 
   return (
     <div className="day">
@@ -171,7 +176,7 @@ export function Day(props: {
       <div className="day-body">
         {view === 'moves' && <Moves {...props} />}
         {view === 'cash' && <Cash user={props.user} settings={props.settings} />}
-        {view === 'reports' && admin && <Reports settings={props.settings} />}
+        {view === 'reports' && admin && !hideReports && <Reports settings={props.settings} />}
       </div>
       <div className="partner-foot">
         <PartnerBanner bundle={props.partnerBundle} variant="footer" screen="day" admin={admin} />
@@ -180,7 +185,7 @@ export function Day(props: {
   );
 }
 
-function Moves({ user, settings, logo, onSetupPrinter, onRepeat }: { user: User; settings: Settings; logo: Logo | null; onSetupPrinter?: () => void; onRepeat: (t: TicketRecord, correct: boolean) => void }) {
+function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat }: { user: User; settings: Settings; logo: Logo | null; hiddenSections?: Set<string>; onSetupPrinter?: () => void; onRepeat: (t: TicketRecord, correct: boolean) => void }) {
   const toast = useToast();
   const admin = user.role === 'admin';
   const today = isoDate(new Date());
@@ -567,10 +572,12 @@ function Moves({ user, settings, logo, onSetupPrinter, onRepeat }: { user: User;
               <Printer size={16} />
               {tr('Resumen', 'Summary')}
             </button>
-            <button className="btn" onClick={exportCsv} title={tr('Para el gestor: Excel con IVA separado', 'For the accountant: Excel with VAT split out')}>
-              <Download size={16} />
-              {tr('Exportar', 'Export')}
-            </button>
+            {!hiddenSections?.has('csv') && (
+              <button className="btn" onClick={exportCsv} title={tr('Para el gestor: Excel con IVA separado', 'For the accountant: Excel with VAT split out')}>
+                <Download size={16} />
+                {tr('Exportar', 'Export')}
+              </button>
+            )}
             {oneDay && (
               <button
                 className="btn btn-danger-ghost"

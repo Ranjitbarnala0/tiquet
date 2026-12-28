@@ -476,8 +476,14 @@ impl Settings {
             self.ticket_font = "sans".into();
         }
         self.ticket_custom_title = self.ticket_custom_title.trim().chars().take(40).collect();
-        if !["executive", "minimal", "classic"].contains(&self.bill_template.as_str()) {
+        let bt = self.bill_template.trim().to_lowercase();
+        let is_custom = bt.starts_with("custom-")
+            && bt.len() <= 40
+            && bt.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !crate::invoice::BUILTIN_TEMPLATES.contains(&bt.as_str()) && !is_custom {
             self.bill_template = "executive".into();
+        } else {
+            self.bill_template = bt;
         }
         if !["sans", "serif", "mono", "editorial"].contains(&self.bill_font.as_str()) {
             self.bill_font = "sans".into();
