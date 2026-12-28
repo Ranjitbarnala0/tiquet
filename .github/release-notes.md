@@ -1,10 +1,16 @@
-Download `Tiquet_1.16.1_x64-setup.exe` below and run it. Runs on Windows 10 and 11 (64-bit) and needs no administrator rights. Built and tested on a clean GitHub Windows machine, not on a developer's PC.
+Download `Tiquet_1.17.0_x64-setup.exe` below and run it. Runs on Windows 10 and 11 (64-bit) and needs no administrator rights. Built and tested on a clean GitHub Windows machine, not on a developer's PC.
 
 The installer is not code-signed yet: if Windows says "Windows protected your PC", click **More info** and then **Run anyway**.
 
 **Upgrading:** from 1.8.2 or later there is nothing to do, Tiquet updates itself when the till is free. **From 1.3 to 1.8.1:** Tiquet offers this version by itself; press **Actualizar ahora** once. **From 1.0, 1.1 or 1.2:** run this installer once over the old version. The database upgrades itself on first start, after a copy of it is kept.
 
-New in 1.16.1: **one-tap Albarán and "Shop name only (no shop details)" mode across tickets, A4 bills, and repairs.**
+New in 1.17.0: **full-page A4 sales sheets, card-terminal-style thermal batch reports, custom date ranges, and PDF export.**
+
+- **Print & export any period (`Hoy` & `Informes` → `Imprimir / PDF`).** Pick **Today**, **7 days**, **This month**, **This year**, a single date, or any custom **From – To** range, preview the exact report live, print straight to paper, or save as a PDF in `Documentos\Tiquet\Exportaciones`.
+- **Full-page A4 `HOJA DE VENTAS` utilizing the full sheet width.** Executive 5-card KPI strip (`Total ventas`, `Efectivo`, `Tarjeta`, `Recargas / otros`, `Queda`), side-by-side payment methods / card machines / VAT breakdown, and a full chronological 6-column transaction ledger that cleanly paginates across multiple A4 pages (`Página X de N`).
+- **Card-machine-style thermal batch detail & automatic printer adaptation.** **Automático** picks A4 when an A4 printer is set up (or no printer is connected, for PDF export) and receipt roll when a 58 mm / 80 mm printer is configured—or switch manually between **Hoja A4**, **Ticket (rollo)**, **Resumen + operaciones**, and **Solo resumen** on any connected printer.
+
+Also in 1.16.1: **one-tap Albarán and "Shop name only (no shop details)" mode across tickets, A4 bills, and repairs.**
 
 - **One-tap Albarán mode (`Venta` & `Facturas`).** Press **Albarán** right on the sale bar, inside checkout (`F12`), or as a third document option in **Facturas** to print `ALBARÁN` showing **only your shop name**—no NIF, legal name, address, phone, email, website, tagline, or logo. Optionally add a customer name/details to the Albarán or leave it blank.
 - **"Solo nombre del comercio (sin datos)" toggle everywhere.** Independently hide all shop tax/contact data on any individual counter ticket, A4 bill, Presupuesto, or Nota, or set it as the default in **Ajustes › Ticket**, **Ajustes › Facturas**, and **Ajustes › Reparaciones**. Preserved on reprints, refunds, and PDF exports.

@@ -685,19 +685,99 @@ fn here(st: &AppState, cmd: &str, a: Value) -> Result<Value> {
             out["day"] = to(book::summary(&book::rows(&conn, &r, false, false)?))?;
             Ok(out)
         }
-        "reports.print" => {
+        "reports.preview" => {
             let me = st.admin()?;
-            let r: reports::Range = parse(a)?;
-            let (lines, s) = {
+            let p: ReportPrintIn = parse(a)?;
+            let r = reports::Range { from: p.from, to: p.to };
+            let detail = p.detail.unwrap_or(true);
+            let (s, sum, rows, day) = {
                 let conn = st.conn();
                 let s = settings::load(&conn)?;
                 let sum = reports::summary(&conn, &r)?;
-                let day = book::summary(&book::rows(&conn, &r, false, false)?);
-                (layout::summary(&sum, &day, &r.from, &r.to, &s, &me.name), s)
+                let rows = book::rows(&conn, &r, false, false)?;
+                let day = book::summary(&rows);
+                (s, sum, rows, day)
             };
-            let job = Job::doc(&lines, None, &Opts::new(&s, false));
-            let warning = printer::send_job(&st.sink, &s, "resumen", &job)?;
-            Ok(json!({ "warning": warning }))
+            let s = OneOff::over(p.printer, s);
+            let fmt = report_format(p.format.as_deref(), &s);
+            let count = rows.iter().filter(|x| !x.gone).count();
+            if fmt == "a4" {
+                let sheets = crate::invoice::report_sheets(&sum, &day, &rows, &r.from, &r.to, &s, &me.name, detail);
+                Ok(json!({ "format": "a4", "sheets": sheets, "count": count, "totalCents": day.net_cents }))
+            } else {
+                let lines = layout::summary_detailed(&sum, &day, &rows, &r.from, &r.to, &s, &me.name, detail);
+                Ok(json!({ "format": "ticket", "lines": lines, "count": count, "totalCents": day.net_cents }))
+            }
+        }
+        "reports.print" => {
+            let me = st.admin()?;
+            let p: ReportPrintIn = parse(a)?;
+            let r = reports::Range { from: p.from, to: p.to };
+            let explicit_fmt = p.format.clone();
+            let detail = p.detail.unwrap_or(explicit_fmt.is_some());
+            let (s, sum, rows, day) = {
+                let conn = st.conn();
+                let s = settings::load(&conn)?;
+                let sum = reports::summary(&conn, &r)?;
+                let rows = book::rows(&conn, &r, false, false)?;
+                let day = book::summary(&rows);
+                (s, sum, rows, day)
+            };
+            let s = OneOff::over(p.printer, s);
+            let fmt = if explicit_fmt.is_some() || s.one_off.is_some() {
+                report_format(explicit_fmt.as_deref(), &s)
+            } else if has_receipt_printer(&s) {
+                "ticket"
+            } else if !s.invoice_printer.trim().is_empty() {
+                "a4"
+            } else {
+                "ticket"
+            };
+            let warning = if fmt == "a4" {
+                let sheets = crate::invoice::report_sheets(&sum, &day, &rows, &r.from, &r.to, &s, &me.name, detail);
+                printer::send_sheets(&st.sink, &s, "hoja-ventas", &sheets)?
+            } else {
+                let lines = layout::summary_detailed(&sum, &day, &rows, &r.from, &r.to, &s, &me.name, detail);
+                let job = Job::doc(&lines, None, &Opts::new(&s, false));
+                printer::send_job(&st.sink, &s, "resumen", &job)?
+            };
+            Ok(json!({ "warning": warning, "format": fmt }))
+        }
+        "reports.pdf" => {
+            let me = st.admin()?;
+            let p: ReportPrintIn = parse(a)?;
+            let r = reports::Range { from: p.from, to: p.to };
+            let detail = p.detail.unwrap_or(true);
+            let (s, sum, rows, day) = {
+                let conn = st.conn();
+                let s = settings::load(&conn)?;
+                let sum = reports::summary(&conn, &r)?;
+                let rows = book::rows(&conn, &r, false, false)?;
+                let day = book::summary(&rows);
+                (s, sum, rows, day)
+            };
+            let fmt = report_format(p.format.as_deref(), &s);
+            let title = if r.from == r.to {
+                format!("Hoja de ventas {}", r.from)
+            } else {
+                format!("Hoja de ventas {} - {}", r.from, r.to)
+            };
+            let bytes = if fmt == "a4" {
+                let sheets = crate::invoice::report_sheets(&sum, &day, &rows, &r.from, &r.to, &s, &me.name, detail);
+                crate::invoice::to_pdf(&sheets, &title)
+            } else {
+                let lines = layout::summary_detailed(&sum, &day, &rows, &r.from, &r.to, &s, &me.name, detail);
+                crate::pdf::render(&[printer::Page { lines, logo: None, cols: s.columns as usize, modern: s.ticket_style == "modern" }], &title)
+            };
+            let dir = backup::documents().join("Exportaciones");
+            fs::create_dir_all(&dir)?;
+            let name = if r.from == r.to {
+                format!("hoja_ventas_{}.pdf", r.from)
+            } else {
+                format!("hoja_ventas_{}_{}.pdf", r.from, r.to)
+            };
+            let path = share::write_free(&dir.join(name), &bytes)?;
+            hand_back(&path, json!({ "path": path.to_string_lossy(), "format": fmt }))
         }
         "reports.export" => {
             st.admin()?;
@@ -1416,6 +1496,49 @@ fn preview(st: &AppState, a: PreviewIn) -> Result<Value> {
         "payment": payment,
         "paymentError": payment_error,
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportPrintIn {
+    from: String,
+    to: String,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    detail: Option<bool>,
+    #[serde(default)]
+    printer: Option<OneOff>,
+}
+
+fn has_receipt_printer(s: &Settings) -> bool {
+    match s.printer_kind.as_str() {
+        "network" => !s.printer_host.trim().is_empty(),
+        "serial" => !s.printer_com.trim().is_empty(),
+        _ => !s.printer_name.trim().is_empty(),
+    }
+}
+
+fn report_format(req: Option<&str>, s: &Settings) -> &'static str {
+    match req.map(|x| x.trim().to_lowercase()).as_deref() {
+        Some("a4") => "a4",
+        Some("ticket") => "ticket",
+        _ => {
+            if let Some(o) = &s.one_off {
+                if o.kind == "document" {
+                    return "a4";
+                }
+                return "ticket";
+            }
+            if !s.invoice_printer.trim().is_empty() {
+                "a4"
+            } else if has_receipt_printer(s) {
+                "ticket"
+            } else {
+                "a4"
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -3152,5 +3275,42 @@ mod tests {
         let a4_prev = dispatch(&st, "invoices.preview", json!({ "sample": true })).unwrap();
         let a4_json = a4_prev["sheets"].to_string();
         assert!(a4_json.contains("Horario L-S 10 a 20h"));
+    }
+
+    #[test]
+    fn reports_preview_print_and_pdf_adapt_automatically() {
+        let st = state(|d| PrintSink::Dir(d.join("prints")));
+        setup(&st);
+        dispatch(&st, "sale.finalize", sale()).unwrap();
+        let today = tickets::now()[..10].to_string();
+        // With a receipt printer configured, auto picks ticket
+        let p_auto_tk = dispatch(&st, "reports.preview", json!({ "from": today, "to": today, "format": "auto", "detail": true })).unwrap();
+        assert_eq!(p_auto_tk["format"], "ticket");
+        assert!(p_auto_tk["lines"].as_array().unwrap().len() > 5);
+        assert_eq!(p_auto_tk["count"], 1);
+        // With no printer configured, auto picks A4 for preview/pdf
+        dispatch(&st, "settings.save", json!({ "printerName": "", "invoicePrinter": "" })).unwrap();
+        let p_auto = dispatch(&st, "reports.preview", json!({ "from": today, "to": today, "format": "auto", "detail": true })).unwrap();
+        assert_eq!(p_auto["format"], "a4");
+        assert!(!p_auto["sheets"].as_array().unwrap().is_empty());
+        assert_eq!(p_auto["count"], 1);
+        // With an A4 printer configured, auto picks A4
+        dispatch(&st, "settings.save", json!({ "printerName": "POS-80", "invoicePrinter": "HP LaserJet" })).unwrap();
+        let p_auto_a4 = dispatch(&st, "reports.preview", json!({ "from": today, "to": today, "format": "auto", "detail": true })).unwrap();
+        assert_eq!(p_auto_a4["format"], "a4");
+        // Print A4 writes an A4 pdf; print ticket writes a .bin
+        let pr_a4 = dispatch(&st, "reports.print", json!({ "from": today, "to": today, "format": "a4", "detail": true })).unwrap();
+        assert_eq!(pr_a4["format"], "a4");
+        let pr_tk = dispatch(&st, "reports.print", json!({ "from": today, "to": today, "format": "ticket", "detail": true })).unwrap();
+        assert_eq!(pr_tk["format"], "ticket");
+        // PDF export writes a valid PDF file
+        let pdf_a4 = dispatch(&st, "reports.pdf", json!({ "from": today, "to": today, "format": "a4", "detail": true })).unwrap();
+        let path_a4 = PathBuf::from(pdf_a4["path"].as_str().unwrap());
+        assert!(std::fs::read(&path_a4).unwrap().starts_with(b"%PDF-"));
+        let _ = std::fs::remove_file(&path_a4);
+        let pdf_tk = dispatch(&st, "reports.pdf", json!({ "from": today, "to": today, "format": "ticket", "detail": true })).unwrap();
+        let path_tk = PathBuf::from(pdf_tk["path"].as_str().unwrap());
+        assert!(std::fs::read(&path_tk).unwrap().starts_with(b"%PDF-"));
+        let _ = std::fs::remove_file(&path_tk);
     }
 }

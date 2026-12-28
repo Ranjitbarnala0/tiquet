@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::codepage::{byte, printable, CodePage};
-use crate::layout::{date, method_label};
+use crate::layout::{date, datetime, method_label};
 use crate::money::{div_round, fmt, fmt_rate};
 use crate::settings::{Logo, Settings};
 use crate::tickets::{compute, Customer, Payment, SaleLine, ShopInfo, TicketRecord, VatRow, VatView};
@@ -1448,6 +1448,360 @@ pub fn invoice(rec: &TicketRecord, logo: Option<&Logo>, opts: &InvoiceOpts) -> V
     d.sheets
 }
 
+// ------------------------------------------------ full-page A4 sales sheet
+
+const R_LEFT: f32 = 12.0;
+const R_RIGHT: f32 = 198.0; // 186 mm usable width
+const R_BOTTOM: f32 = 281.0;
+
+fn clamp_text(text: &str, f: Font, max_w: f32) -> String {
+    let cleaned = clean(text);
+    if f.width(&cleaned) <= max_w {
+        return cleaned;
+    }
+    let mut out = String::new();
+    for ch in cleaned.chars() {
+        let mut try_s = out.clone();
+        try_s.push(ch);
+        try_s.push('…');
+        if f.width(&try_s) > max_w {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        "…".into()
+    } else {
+        out.push('…');
+        out
+    }
+}
+
+fn report_pay_label(s: &Settings, r: &crate::book::Row) -> String {
+    let base = method_label(&r.method);
+    if let Some(m) = r.machine {
+        if r.source == "recharge" || r.method != "card" || s.several_machines() {
+            return if r.method == "card" && r.source != "recharge" {
+                s.machine_name(m).to_string()
+            } else {
+                format!("{base} · {}", s.machine_name(m))
+            };
+        }
+    }
+    base.to_string()
+}
+
+fn report_table_head(d: &mut Doc, y: f32, pal: &Palette) -> f32 {
+    let cols = [R_LEFT, 32.0, 60.0, 126.0, 158.0, 177.0, R_RIGHT];
+    let h = 6.8;
+    d.rect_rgb(R_LEFT, y, R_RIGHT - R_LEFT, h, Some(&pal.accent), None, 0.0);
+    let f = font(7.3, true);
+    let mid = y + h / 2.0 + f.cap() / 2.0;
+    let face = d.body_face;
+    d.text_styled(cols[0] + 1.8, mid, f, Align::Left, "Fecha / Hora", face, true, None);
+    d.text_styled(cols[1] + 1.8, mid, f, Align::Left, "Nº / Tipo", face, true, None);
+    d.text_styled(cols[2] + 1.8, mid, f, Align::Left, "Concepto", face, true, None);
+    d.text_styled(cols[3] + 1.8, mid, f, Align::Left, "Pago / Máquina", face, true, None);
+    d.text_styled(cols[4] + 1.8, mid, f, Align::Left, "Cajero", face, true, None);
+    d.text_styled(cols[6] - 1.8, mid, f, Align::Right, "Importe", face, true, None);
+    y + h
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn report_sheets(
+    sum: &crate::reports::Summary,
+    day: &crate::book::Summary,
+    rows: &[crate::book::Row],
+    from: &str,
+    to: &str,
+    s: &Settings,
+    user: &str,
+    detail: bool,
+) -> Vec<Sheet> {
+    let pal = Palette::from_hex(&s.bill_accent);
+    let (name_face, body_face) = match s.bill_font.as_str() {
+        "serif" => (FontFace::Serif, FontFace::Serif),
+        "mono" => (FontFace::Mono, FontFace::Mono),
+        "editorial" => (FontFace::Serif, FontFace::Sans),
+        _ => (FontFace::Sans, FontFace::Sans),
+    };
+    let one_day = from == to;
+    let period_txt = if one_day {
+        format!("Día {}", date(from))
+    } else {
+        format!("Del {} al {}", date(from), date(to))
+    };
+    let doc_title = if detail { "HOJA DE VENTAS" } else { "RESUMEN DE VENTAS" };
+    let shop = if s.shop_name.trim().is_empty() { "Tiquet" } else { s.shop_name.trim() };
+    let printed = datetime(&crate::tickets::now());
+
+    let mut d = Doc {
+        sheets: Vec::new(),
+        banner: String::new(),
+        shop: shop.to_string(),
+        title: format!("{doc_title} · {period_txt}"),
+        name_face,
+        body_face,
+        template: "executive".into(),
+        pal: pal.clone(),
+    };
+    d.sheets.push(Sheet::default());
+    let mut y = 12.5;
+
+    // Header bar
+    d.text_styled(R_LEFT, y + 5.8, font(16.5, true), Align::Left, shop, name_face, false, Some(pal.ink.to_string()));
+    let mut ly = y + 10.2;
+    if !s.shop_nif.trim().is_empty() {
+        d.text_color(R_LEFT, ly, font(8.0, false), Align::Left, &format!("NIF: {}", s.shop_nif.trim()), pal.muted);
+        ly += 3.8;
+    }
+    if let (Some(a), Some(b)) = (&sum.first_number, &sum.last_number) {
+        d.text_color(R_LEFT, ly, font(7.8, false), Align::Left, &format!("Tickets: {a} → {b}"), pal.slate);
+        ly += 3.6;
+    }
+
+    d.text_styled(R_RIGHT, y + 5.4, font(14.0, true), Align::Right, doc_title, name_face, false, Some(pal.accent.clone()));
+    d.text_color(R_RIGHT, y + 9.8, font(9.0, true), Align::Right, &period_txt, pal.ink);
+    d.text_color(R_RIGHT, y + 13.6, font(7.6, false), Align::Right, &format!("Impreso: {printed} · {user}"), pal.muted);
+
+    y = ly.max(y + 15.2) + 1.5;
+    d.line_color(R_LEFT, y, R_RIGHT, y, 0.8, &pal.accent);
+    y += 4.5;
+
+    // 5 Executive KPI Cards across 186 mm
+    let gap = 2.5;
+    let cw = (R_RIGHT - R_LEFT - gap * 4.0) / 5.0;
+    let ch = 15.5;
+    let others = day.recharge_cents + day.bizum_cents + day.other_cents;
+    let kpis = [
+        ("TOTAL VENTAS", format!("{} €", fmt(sum.total_cents)), format!("{} ventas · {} uds", sum.tickets, sum.items), false),
+        ("EFECTIVO", format!("{} €", fmt(day.cash_cents)), format!("Caja neta: {} €", fmt(day.drawer_cents)), false),
+        ("TARJETA", format!("{} €", fmt(day.card_cents)), format!("{} máquina(s)", day.machines.len().max(1)), false),
+        ("RECARGAS / OTROS", format!("{} €", fmt(others)), format!("{} recargas", day.recharge_count), false),
+        ("QUEDA (NETO)", format!("{} €", fmt(day.net_cents)), format!("Gastos: {} €", fmt(-day.expense_cents)), true),
+    ];
+    for (i, (lbl, val, sub, strong)) in kpis.iter().enumerate() {
+        let kx = R_LEFT + i as f32 * (cw + gap);
+        d.rect_rgb(kx, y, cw, ch, Some(if *strong { &pal.tint_mid } else { &pal.tint }), Some(if *strong { &pal.accent } else { pal.border }), 0.8);
+        d.text_color(kx + 2.8, y + 4.2, font(6.4, true), Align::Left, lbl, pal.muted);
+        d.text_styled(kx + 2.8, y + 9.8, font(11.0, true), Align::Left, val, body_face, false, Some(if *strong { pal.accent.clone() } else { pal.ink.to_string() }));
+        d.text_color(kx + 2.8, y + 13.6, font(6.8, false), Align::Left, &clamp_text(sub, font(6.8, false), cw - 5.0), pal.slate);
+    }
+    y += ch + 5.0;
+
+    // 2-Column Breakdown Band: Left = Payment methods & machines; Right = VAT & extras
+    let col_gap = 6.0;
+    let lw = (R_RIGHT - R_LEFT - col_gap) / 2.0; // 90 mm
+    let lx = R_LEFT;
+    let rx = R_LEFT + lw + col_gap;
+    let mut ly = y;
+    let mut ry = y;
+    let h_f = font(7.4, true);
+    let b_f = font(7.9, false);
+    let b_b = font(7.9, true);
+
+    d.text_color(lx, ly + h_f.ascent(), h_f, Align::Left, "FORMAS DE PAGO Y MÁQUINAS", &pal.accent);
+    ly += 3.8;
+    d.line_color(lx, ly, lx + lw, ly, 0.35, &pal.accent);
+    ly += 3.8;
+    for m in &sum.by_method {
+        d.text_color(lx + 1.0, ly, b_f, Align::Left, &format!("{} ({})", method_label(&m.method), m.count), pal.ink);
+        d.text_color(lx + lw - 1.0, ly, b_b, Align::Right, &format!("{} €", fmt(m.total_cents)), pal.ink);
+        ly += 4.3;
+    }
+    if !day.machines.is_empty() {
+        ly += 1.2;
+        d.line_color(lx, ly - 1.8, lx + lw, ly - 1.8, 0.14, pal.grid);
+        for m in &day.machines {
+            let name = s.machine_name(m.id);
+            let total = m.sales_cents + m.recharge_cents;
+            let extra = if m.recharge_cents != 0 {
+                format!("V: {} · R: {}", fmt(m.sales_cents), fmt(m.recharge_cents))
+            } else {
+                format!("{} op.", m.count)
+            };
+            d.text_color(lx + 1.0, ly + 0.5, b_f, Align::Left, &clamp_text(&format!("{name} ({extra})"), b_f, lw - 26.0), pal.slate);
+            d.text_color(lx + lw - 1.0, ly + 0.5, b_b, Align::Right, &format!("{} €", fmt(total)), pal.ink);
+            ly += 4.2;
+        }
+    }
+    if sum.refunds > 0 || sum.discounts > 0 || sum.voided > 0 || day.expense_cents != 0 {
+        ly += 1.0;
+        d.line_color(lx, ly - 1.8, lx + lw, ly - 1.8, 0.14, pal.grid);
+        if sum.refunds > 0 {
+            d.text_color(lx + 1.0, ly + 0.5, b_f, Align::Left, &format!("Devoluciones ({})", sum.refunds), pal.slate);
+            d.text_color(lx + lw - 1.0, ly + 0.5, b_f, Align::Right, &format!("{} €", fmt(sum.refund_cents)), pal.ink);
+            ly += 4.0;
+        }
+        if sum.discounts > 0 {
+            d.text_color(lx + 1.0, ly + 0.5, b_f, Align::Left, &format!("Descuentos ({})", sum.discounts), pal.slate);
+            d.text_color(lx + lw - 1.0, ly + 0.5, b_f, Align::Right, &format!("{} €", fmt(sum.discount_cents)), pal.ink);
+            ly += 4.0;
+        }
+        if day.expense_cents != 0 {
+            d.text_color(lx + 1.0, ly + 0.5, b_f, Align::Left, "Total gastos (compras / comisiones)", pal.slate);
+            d.text_color(lx + lw - 1.0, ly + 0.5, b_f, Align::Right, &format!("{} €", fmt(-day.expense_cents)), pal.ink);
+            ly += 4.0;
+        }
+        if sum.voided > 0 {
+            d.text_color(lx + 1.0, ly + 0.5, b_f, Align::Left, "Tickets anulados", pal.muted);
+            d.text_color(lx + lw - 1.0, ly + 0.5, b_f, Align::Right, &sum.voided.to_string(), pal.muted);
+            ly += 4.0;
+        }
+    }
+
+    // Right column: VAT Breakdown + Margin
+    d.text_color(rx, ry + h_f.ascent(), h_f, Align::Left, "DESGLOSE DE IVA", &pal.accent);
+    ry += 3.8;
+    d.line_color(rx, ry, rx + lw, ry, 0.35, &pal.accent);
+    ry += 3.8;
+    let ve = [rx + 1.0, rx + 40.0, rx + 54.0, rx + 72.0, rx + lw - 1.0];
+    if sum.vat.is_empty() {
+        d.text_color(ve[0], ry, b_f, Align::Left, "Sin datos de IVA en el periodo.", pal.muted);
+        ry += 4.5;
+    } else {
+        d.text_color(ve[0], ry, font(7.0, true), Align::Left, "Tipo", pal.muted);
+        d.text_color(ve[1], ry, font(7.0, true), Align::Right, "Base", pal.muted);
+        d.text_color(ve[3], ry, font(7.0, true), Align::Right, "Cuota", pal.muted);
+        d.text_color(ve[4], ry, font(7.0, true), Align::Right, "Total", pal.muted);
+        ry += 3.8;
+        for v in &sum.vat {
+            d.text_color(ve[0], ry, b_f, Align::Left, &fmt_rate(v.vat_bp), pal.ink);
+            d.text_color(ve[1], ry, b_f, Align::Right, &fmt(v.base_cents), pal.ink);
+            d.text_color(ve[3], ry, b_f, Align::Right, &fmt(v.vat_cents), pal.ink);
+            d.text_color(ve[4], ry, b_b, Align::Right, &fmt(v.total_cents), pal.ink);
+            ry += 4.2;
+        }
+    }
+    if sum.cost_cents > 0 {
+        ry += 1.5;
+        d.line_color(rx, ry - 1.8, rx + lw, ry - 1.8, 0.14, pal.grid);
+        d.text_color(rx + 1.0, ry + 0.5, b_f, Align::Left, &format!("Coste mercancía: {} €", fmt(sum.cost_cents)), pal.slate);
+        d.text_color(rx + lw - 1.0, ry + 0.5, b_b, Align::Right, &format!("Margen: {} €", fmt(sum.margin_cents)), pal.ink);
+        ry += 4.4;
+    }
+
+    y = ly.max(ry) + 4.5;
+
+    // Multi-day breakdown when printing a summary-only range report
+    if !detail && !one_day && !sum.by_day.is_empty() {
+        d.text_color(R_LEFT, y + h_f.ascent(), h_f, Align::Left, "RESUMEN POR DÍA / MES", &pal.accent);
+        y += 4.2;
+        d.line_color(R_LEFT, y, R_RIGHT, y, 0.35, &pal.accent);
+        y += 4.2;
+        for (i, dr) in sum.by_day.iter().enumerate() {
+            if y + 4.6 > R_BOTTOM {
+                d.sheets.push(Sheet::default());
+                y = 14.0;
+                d.text_color(R_LEFT, y, font(8.0, true), Align::Left, &format!("{shop} · {doc_title} · {period_txt}"), pal.muted);
+                y += 4.5;
+                d.line_color(R_LEFT, y, R_RIGHT, y, 0.3, pal.border);
+                y += 4.5;
+            }
+            if i % 2 == 1 {
+                d.rect_rgb(R_LEFT, y - 2.9, R_RIGHT - R_LEFT, 4.4, Some(&pal.tint), None, 0.0);
+            }
+            let lbl = if dr.date.len() == 10 { date(&dr.date) } else { dr.date.clone() };
+            d.text_color(R_LEFT + 2.0, y, b_f, Align::Left, &lbl, pal.ink);
+            d.text_color(R_LEFT + 95.0, y, b_f, Align::Right, &format!("{} tickets", dr.count), pal.slate);
+            d.text_color(R_RIGHT - 2.0, y, b_b, Align::Right, &format!("{} €", fmt(dr.total_cents)), pal.ink);
+            y += 4.4;
+        }
+    }
+
+    // Full chronological transaction ledger (like a card-terminal batch statement)
+    if detail {
+        let mut live: Vec<&crate::book::Row> = rows.iter().filter(|r| !r.gone).collect();
+        live.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+        let total_ops = live.len();
+        d.text_color(R_LEFT, y + h_f.ascent(), h_f, Align::Left, &format!("DETALLE DE OPERACIONES ({total_ops})"), &pal.accent);
+        y += 4.4;
+        if y + 14.0 > R_BOTTOM {
+            d.sheets.push(Sheet::default());
+            y = 14.0;
+            d.text_color(R_LEFT, y, font(8.0, true), Align::Left, &format!("{shop} · {doc_title} · {period_txt}"), pal.muted);
+            y += 4.0;
+        }
+        y = report_table_head(&mut d, y, &pal);
+        let cols = [R_LEFT, 32.0, 60.0, 126.0, 158.0, 177.0, R_RIGHT];
+        let rf = font(7.35, false);
+        let rb = font(7.35, true);
+        if live.is_empty() {
+            d.text_color(R_LEFT + 2.0, y + 5.2, b_f, Align::Left, "No hay operaciones registradas en este periodo.", pal.muted);
+            y += 8.0;
+        } else {
+            for (i, r) in live.iter().enumerate() {
+                let concept_lines = wrap(if r.concept.trim().is_empty() { "—" } else { r.concept.trim() }, rf, cols[3] - cols[2] - 3.6);
+                let show_lines: Vec<String> = concept_lines.into_iter().take(2).collect();
+                let rh = (show_lines.len().max(1) as f32 * 3.15 + 1.8).max(4.8);
+                if y + rh > R_BOTTOM {
+                    d.sheets.push(Sheet::default());
+                    y = 14.0;
+                    d.text_color(R_LEFT, y, font(8.0, true), Align::Left, &format!("{shop} · {doc_title} · {period_txt}"), pal.muted);
+                    y += 3.5;
+                    y = report_table_head(&mut d, y, &pal);
+                }
+                if i % 2 == 1 {
+                    d.rect_rgb(R_LEFT, y, R_RIGHT - R_LEFT, rh, Some(&pal.tint), None, 0.0);
+                }
+                let when = if one_day {
+                    if r.at.len() >= 16 && r.at.is_char_boundary(16) { r.at[11..16].to_string() } else { r.at.clone() }
+                } else if r.at.len() >= 16 && r.at.is_char_boundary(16) {
+                    format!("{}/{} {}", &r.at[8..10], &r.at[5..7], &r.at[11..16])
+                } else {
+                    r.at.clone()
+                };
+                let tag = r.number.as_deref().unwrap_or(match r.source {
+                    "recharge" => "Recarga",
+                    "expense" => "Gasto",
+                    _ => "Venta",
+                });
+                let pay = report_pay_label(s, r);
+                let amt_str = format!("{} €", fmt(r.cents));
+                let first_base = y + 3.4;
+                d.text_color(cols[0] + 1.8, first_base, rf, Align::Left, &clamp_text(&when, rf, cols[1] - cols[0] - 2.6), pal.slate);
+                d.text_color(cols[1] + 1.8, first_base, rf, Align::Left, &clamp_text(tag, rf, cols[2] - cols[1] - 2.6), pal.ink);
+                for (li, ln) in show_lines.iter().enumerate() {
+                    d.text_color(cols[2] + 1.8, first_base + li as f32 * 3.15, rf, Align::Left, ln, pal.ink);
+                }
+                d.text_color(cols[3] + 1.8, first_base, rf, Align::Left, &clamp_text(&pay, rf, cols[4] - cols[3] - 2.6), pal.slate);
+                d.text_color(cols[4] + 1.8, first_base, rf, Align::Left, &clamp_text(&r.by_name, rf, cols[5] - cols[4] - 2.6), pal.muted);
+                d.text_color(cols[6] - 1.8, first_base, if r.refund || r.source == "expense" { rb } else { rf }, Align::Right, &amt_str, pal.ink);
+                y += rh;
+                d.line_color(R_LEFT, y, R_RIGHT, y, 0.1, pal.grid);
+            }
+        }
+        // Final summary bar
+        if y + 10.0 > R_BOTTOM {
+            d.sheets.push(Sheet::default());
+            y = 16.0;
+        }
+        y += 2.0;
+        d.rect_rgb(R_LEFT, y, R_RIGHT - R_LEFT, 7.6, Some(&pal.tint_mid), Some(&pal.accent), 0.0);
+        let mid = y + 3.8 + font(8.5, true).cap() / 2.0;
+        d.text_color(R_LEFT + 3.0, mid, font(8.5, true), Align::Left, &format!("Total operaciones: {total_ops}"), pal.ink);
+        d.text_color(R_RIGHT - 3.0, mid, font(9.5, true), Align::Right, &format!("TOTAL NETO: {} €", fmt(day.net_cents)), &pal.accent);
+    }
+
+    let n = d.sheets.len();
+    if n > 1 {
+        for (i, sh) in d.sheets.iter_mut().enumerate() {
+            sh.items.push(Mark::Text {
+                x: PAGE_W / 2.0,
+                y: FOOT,
+                pt: 7.8,
+                bold: false,
+                align: Align::Center,
+                text: format!("Página {} de {n}", i + 1),
+                face: body_face,
+                invert: false,
+                color: Some(pal.muted.to_string()),
+            });
+        }
+    }
+    d.sheets
+}
+
 // --- PDF ---------------------------------------------------------------
 
 fn num(v: f32) -> String {
@@ -2765,5 +3119,62 @@ mod tests {
                 assert!(!t.contains(secret), "name_only leaked '{secret}' in {tpl}");
             }
         }
+    }
+
+    #[test]
+    fn report_sheets_single_and_multipage_a4_render_cleanly() {
+        let s = Settings { shop_name: "Tienda Demo".into(), shop_nif: "B12345674".into(), ..Settings::default() };
+        let sum = crate::reports::Summary {
+            total_cents: 60000,
+            sales_cents: 60000,
+            tickets: 60,
+            items: 60,
+            first_number: Some("T2026-000001".into()),
+            last_number: Some("T2026-000060".into()),
+            by_method: vec![crate::reports::MethodRow { method: "card".into(), count: 60, total_cents: 60000 }],
+            vat: vec![VatRow { vat_bp: 2100, base_cents: 49587, vat_cents: 10413, total_cents: 60000 }],
+            ..crate::reports::Summary::default()
+        };
+        let day = crate::book::Summary {
+            card_cents: 60000,
+            total_cents: 60000,
+            net_cents: 60000,
+            sale_count: 60,
+            machines: vec![crate::book::MachineSum { id: 1, sales_cents: 60000, recharge_cents: 0, count: 60 }],
+            ..crate::book::Summary::default()
+        };
+        let rows: Vec<crate::book::Row> = (1..=60)
+            .map(|i| crate::book::Row {
+                source: "ticket",
+                id: i,
+                at: format!("2026-12-28T{:02}:{:02}:00", 9 + (i / 10), (i * 5) % 60),
+                concept: format!("Artículo prueba #{i}"),
+                cents: 1000,
+                method: "card".into(),
+                by_name: "Ana".into(),
+                supplier: String::new(),
+                supplier_nif: String::new(),
+                invoice_ref: String::new(),
+                vat_bp: 2100,
+                machine: Some(1),
+                cost_cents: 0,
+                number: Some(format!("T2026-{i:06}")),
+                refund: false,
+                invoice: false,
+                printed: Some("printed".into()),
+                gone: false,
+                deleted_by: None,
+                deleted_at: None,
+                delete_reason: None,
+                splits: None,
+            })
+            .collect();
+        let sheets = report_sheets(&sum, &day, &rows, "2026-12-28", "2026-12-28", &s, "Ana", true);
+        assert!(sheets.len() >= 2, "60 rows should paginate cleanly across >=2 A4 sheets, got {}", sheets.len());
+        let all = texts(&sheets).join("\n");
+        assert!(all.contains("HOJA DE VENTAS") && all.contains("T2026-000001") && all.contains("T2026-000060"));
+        assert!(all.contains("Página 1 de"));
+        let pdf = to_pdf(&sheets, "HOJA-VENTAS-2026-12-28");
+        assert!(pdf.starts_with(b"%PDF-1.") && pdf.ends_with(b"%%EOF\n"));
     }
 }

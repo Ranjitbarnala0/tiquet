@@ -999,6 +999,34 @@ pub fn repair_slip(r: &Repair, s: &Settings) -> Vec<Line> {
 }
 
 pub fn summary(sum: &Summary, day: &book::Summary, from: &str, to: &str, s: &Settings, user: &str) -> Vec<Line> {
+    summary_detailed(sum, day, &[], from, to, s, user, false)
+}
+
+fn short_pay(s: &Settings, r: &book::Row) -> String {
+    let base = method_label(&r.method);
+    if let Some(m) = r.machine {
+        if r.source == "recharge" || r.method != "card" || s.several_machines() {
+            return if r.method == "card" && r.source != "recharge" {
+                s.machine_name(m).to_string()
+            } else {
+                format!("{base} · {}", s.machine_name(m))
+            };
+        }
+    }
+    base.to_string()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn summary_detailed(
+    sum: &Summary,
+    day: &book::Summary,
+    rows: &[book::Row],
+    from: &str,
+    to: &str,
+    s: &Settings,
+    user: &str,
+    detail: bool,
+) -> Vec<Line> {
     let mut d = Doc::new(s);
     if !s.shop_name.trim().is_empty() {
         d.center(s.shop_name.trim(), true, Size::Tall);
@@ -1057,6 +1085,47 @@ pub fn summary(sum: &Summary, day: &book::Summary, from: &str, to: &str, s: &Set
         }
         d.pair("Gastos", &fmt(-day.expense_cents), false, Size::Normal);
         d.pair("Queda", &fmt(day.net_cents), true, Size::Normal);
+    }
+    if detail {
+        let mut live: Vec<&book::Row> = rows.iter().filter(|r| !r.gone).collect();
+        live.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+        const MAX_THERMAL_ROWS: usize = 500;
+        let total_ops = live.len();
+        d.rule('=');
+        d.center(&format!("OPERACIONES ({total_ops})"), true, Size::Normal);
+        d.rule('-');
+        let one_day = from == to;
+        for r in live.iter().take(MAX_THERMAL_ROWS) {
+            let when = if one_day {
+                if r.at.len() >= 16 && r.at.is_char_boundary(16) { r.at[11..16].to_string() } else { String::new() }
+            } else if r.at.len() >= 16 && r.at.is_char_boundary(16) {
+                format!("{}/{} {}", &r.at[8..10], &r.at[5..7], &r.at[11..16])
+            } else {
+                r.at.clone()
+            };
+            let tag = r.number.as_deref().unwrap_or(match r.source {
+                "recharge" => "Recarga",
+                "expense" => "Gasto",
+                _ => "Venta",
+            });
+            let pay = short_pay(s, r);
+            let amt = fmt(r.cents);
+            let concept = r.concept.trim();
+            let title_line = if concept.is_empty() {
+                format!("{when} {tag}")
+            } else {
+                format!("{when} {concept}")
+            };
+            d.left(&title_line, false, Size::Normal);
+            d.pair(&format!(" {tag} · {pay}"), &amt, r.refund || r.source == "expense", Size::Normal);
+        }
+        if total_ops > MAX_THERMAL_ROWS {
+            d.rule('-');
+            d.center(&format!("Mostrando {MAX_THERMAL_ROWS} de {total_ops} (use A4/PDF para todas)"), false, Size::Normal);
+        }
+        d.rule('-');
+        d.pair("Operaciones", &total_ops.to_string(), true, Size::Normal);
+        d.pair("TOTAL NETO", &format!("{} €", fmt(day.net_cents)), true, Size::Normal);
     }
     d.rule('-');
     d.left(&format!("Impreso: {} · {}", datetime(&now()), user), false, Size::Normal);
@@ -1683,6 +1752,44 @@ mod tests {
         assert!(text.contains("ALBAR"));
         for secret in ["Reparaciones Rapidas", "Empresa Legal SL", "B12345674", "Calle Secreta 99", "911222333", "info@ejemplo.es", "www.ejemplo.es"] {
             assert!(!text.contains(secret), "name_only leaked '{secret}' in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn summary_detailed_fits_58mm_and_80mm_with_batch_rows() {
+        let sum = Summary { total_cents: 1500, sales_cents: 1500, tickets: 2, items: 2, ..Summary::default() };
+        let day = book::Summary { cash_cents: 1000, card_cents: 500, total_cents: 1500, net_cents: 1500, sale_count: 2, ..book::Summary::default() };
+        let rows = vec![
+            book::Row {
+                source: "ticket", id: 1, at: "2026-12-28T09:15:00".into(), concept: "Funda silicona".into(),
+                cents: 1000, method: "cash".into(), by_name: "Ana".into(), supplier: String::new(),
+                supplier_nif: String::new(), invoice_ref: String::new(), vat_bp: 2100, machine: None,
+                cost_cents: 0, number: Some("T2026-000001".into()), refund: false, invoice: false,
+                printed: Some("printed".into()), gone: false, deleted_by: None, deleted_at: None,
+                delete_reason: None, splits: None,
+            },
+            book::Row {
+                source: "ticket", id: 2, at: "2026-12-28T10:30:00".into(), concept: "Cable USB-C".into(),
+                cents: 500, method: "card".into(), by_name: "Ana".into(), supplier: String::new(),
+                supplier_nif: String::new(), invoice_ref: String::new(), vat_bp: 2100, machine: Some(1),
+                cost_cents: 0, number: Some("T2026-000002".into()), refund: false, invoice: false,
+                printed: Some("printed".into()), gone: false, deleted_by: None, deleted_at: None,
+                delete_reason: None, splits: None,
+            },
+        ];
+        for cols in [32u32, 48] {
+            let s = Settings { shop_name: "Tienda Demo".into(), columns: cols, ..Settings::default() };
+            let out = summary_detailed(&sum, &day, &rows, "2026-12-28", "2026-12-28", &s, "Ana", true);
+            let txt = plain(&out, cols as usize);
+            assert!(txt.contains("OPERACIONES (2)"));
+            assert!(txt.contains("T2026-000001") && txt.contains("T2026-000002"));
+            assert!(txt.contains("TOTAL NETO"));
+            for l in &out {
+                if let Line::Text { text, size, .. } = l {
+                    let lim = if *size == Size::Big { cols as usize / 2 } else { cols as usize };
+                    assert!(len(text) <= lim, "col {cols} overflow: '{text}' ({} > {lim})", len(text));
+                }
+            }
         }
     }
 }

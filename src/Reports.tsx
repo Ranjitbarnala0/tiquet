@@ -5,6 +5,7 @@ import { addDays, dateTime, eur, fmt, isoDate, rate, shortDate } from './format'
 import { errorText, getLang, tr, warningText } from './i18n';
 import { MethodIcon, methodName } from './Day';
 import { machineName } from './machines';
+import { ReportPrintModal } from './ReportPrint';
 import { useToast } from './toast';
 import type { Settings, Summary } from './types';
 import { Empty } from './ui';
@@ -129,6 +130,7 @@ export function Reports({ settings }: { settings: Settings }) {
   const [sum, setSum] = useState<Summary | null>(null);
   const [table, setTable] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [printModal, setPrintModal] = useState(false);
   const seq = useRef(0);
   const backwards = range.from > range.to;
 
@@ -186,9 +188,9 @@ export function Reports({ settings }: { settings: Settings }) {
           </p>
         </div>
         <div className="page-actions">
-          <button className="btn" onClick={() => run('reports.print')} disabled={busy || !sum}>
+          <button className="btn" onClick={() => setPrintModal(true)} disabled={busy || !sum}>
             <Printer size={16} />
-            {tr('Imprimir resumen', 'Print summary')}
+            {tr('Imprimir / PDF', 'Print / PDF')}
           </button>
           <button className="btn" onClick={() => run('reports.export')} disabled={busy || !sum} title={tr('Una fila por artículo vendido', 'One row per item sold')}>
             <FileSpreadsheet size={16} />
@@ -468,6 +470,7 @@ export function Reports({ settings }: { settings: Settings }) {
           )}
         </>
       )}
+      {printModal && <ReportPrintModal range={range} settings={settings} onClose={() => setPrintModal(false)} />}
     </div>
   );
 }

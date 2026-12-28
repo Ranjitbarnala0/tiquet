@@ -28,6 +28,7 @@ import { PrinterPick, type OneOff } from './PrinterPick';
 import { machineName, payOptions, payValue, type PayOption } from './machines';
 import { ExpenseModal, RechargeModal, type EntryDraft } from './Quick';
 import { RefundModal } from './Refund';
+import { ReportPrintModal } from './ReportPrint';
 import { Reports } from './Reports';
 import { ShareDialog } from './Share';
 import { useToast } from './toast';
@@ -37,7 +38,7 @@ import { aeatText } from './Verifactu';
 
 export type DayView = 'moves' | 'cash' | 'reports';
 
-type Preset = 'day' | 'week' | 'month' | 'year';
+type Preset = 'day' | 'week' | 'month' | 'year' | 'custom';
 type Filter = 'all' | 'sales' | 'cash' | 'card' | 'recharges' | 'expenses' | 'unprinted' | 'gone';
 type DayPart = 'all' | 'sales' | 'recharges' | 'expenses';
 type Detail = { ticket: TicketRecord; lines: PLine[]; logo: Logo | null };
@@ -206,6 +207,7 @@ function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat 
   const [word, setWord] = useState('');
   const [what, setWhat] = useState<DayPart>('all');
   const [refunding, setRefunding] = useState(false);
+  const [printModal, setPrintModal] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [busy, setBusy] = useState(false);
   // a printer picked for the next print only
@@ -446,15 +448,7 @@ function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat 
     }
   };
 
-  const printSummary = async () => {
-    try {
-      const r = await call<{ warning: string | null }>('reports.print', range);
-      if (r.warning) toast.info(warningText(r.warning));
-      else toast.ok(tr('Resumen enviado a la impresora', 'Summary sent to the printer'));
-    } catch (e) {
-      toast.error(errorText(e));
-    }
-  };
+  const printSummary = () => setPrintModal(true);
 
   const s = data?.summary;
   // once there have been several, what was done on each still tells something
@@ -546,31 +540,55 @@ function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat 
                 ['week', tr('7 días', '7 days')],
                 ['month', tr('Este mes', 'This month')],
                 ['year', tr('Este año', 'This year')],
+                ['custom', tr('Fechas', 'Dates')],
               ] as [Preset, string][]
             ).map(([id, label]) => (
-              <button key={id} className={`chip${preset === id ? ' on' : ''}`} onClick={() => pickPreset(id)}>
+              <button key={id} className={`chip${preset === id ? ' on' : ''}`} onClick={() => (id === 'custom' ? setPreset('custom') : pickPreset(id))}>
                 {label}
               </button>
             ))}
-            <input
-              type="date"
-              className="date-pick"
-              value={oneDay ? range.from : ''}
-              max={today}
-              aria-label={tr('Elegir día', 'Pick a day')}
-              onChange={(e) => {
-                if (!e.target.value) return;
-                setPreset('day');
-                setRange({ from: e.target.value, to: e.target.value });
-              }}
-            />
+            {preset === 'custom' ? (
+              <span className="dates" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <input
+                  type="date"
+                  className="date-pick"
+                  value={range.from}
+                  max={range.to}
+                  aria-label={tr('Desde', 'From')}
+                  onChange={(e) => e.target.value && setRange({ ...range, from: e.target.value })}
+                />
+                <span>–</span>
+                <input
+                  type="date"
+                  className="date-pick"
+                  value={range.to}
+                  min={range.from}
+                  max={today}
+                  aria-label={tr('Hasta', 'To')}
+                  onChange={(e) => e.target.value && setRange({ ...range, to: e.target.value })}
+                />
+              </span>
+            ) : (
+              <input
+                type="date"
+                className="date-pick"
+                value={oneDay ? range.from : ''}
+                max={today}
+                aria-label={tr('Elegir día', 'Pick a day')}
+                onChange={(e) => {
+                  if (!e.target.value) return;
+                  setPreset('day');
+                  setRange({ from: e.target.value, to: e.target.value });
+                }}
+              />
+            )}
           </div>
         )}
         {admin && (
           <div className="page-actions">
-            <button className="btn" onClick={printSummary} title={tr('Resumen en la impresora de tickets', 'Summary on the receipt printer')}>
+            <button className="btn" onClick={printSummary} title={tr('Hoja de ventas A4, resumen en ticket o PDF', 'A4 sales sheet, receipt summary or PDF')}>
               <Printer size={16} />
-              {tr('Resumen', 'Summary')}
+              {tr('Imprimir / PDF', 'Print / PDF')}
             </button>
             {!hiddenSections?.has('csv') && (
               <button className="btn" onClick={exportCsv} title={tr('Para el gestor: Excel con IVA separado', 'For the accountant: Excel with VAT split out')}>
@@ -1023,6 +1041,7 @@ function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat 
       )}
 
       {refunding && t && <RefundModal ticket={t} settings={settings} logo={logo} onClose={() => setRefunding(false)} onDone={refunded} onSetupPrinter={onSetupPrinter} />}
+      {printModal && <ReportPrintModal range={range} settings={settings} onClose={() => setPrintModal(false)} onSetupPrinter={onSetupPrinter} />}
     </div>
   );
 }
