@@ -19,6 +19,7 @@ import {
   Search,
   Send,
   ShoppingCart,
+  SlidersHorizontal,
   Smartphone,
   SmartphoneCharging,
   Star,
@@ -489,6 +490,8 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
   const [saleVatView, setSaleVatView] = useState<'' | 'full' | 'note' | 'none'>('');
   const [saleDocTitle, setSaleDocTitle] = useState('');
   const [saleNameOnly, setSaleNameOnly] = useState(!!settings.ticketNameOnly);
+  const [ticketOptsOpen, setTicketOptsOpen] = useState(false);
+  const hasTicketOverrides = !!saleVatView || !!saleDocTitle.trim() || saleNameOnly !== !!settings.ticketNameOnly;
   const isAlbaran = saleNameOnly && saleDocTitle.trim().toUpperCase().replace('Á', 'A') === 'ALBARAN';
   const toggleAlbaran = () => {
     if (isAlbaran) {
@@ -944,6 +947,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
     const cleared = lines;
     commit([]);
     setSel(null);
+    setTicketOptsOpen(false);
     setSaleVatView('');
     setSaleDocTitle('');
     setSaleNameOnly(!!settings.ticketNameOnly);
@@ -1172,6 +1176,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
       setInvoice(false);
       setBillA4(false);
       setWantBill(false);
+      setTicketOptsOpen(false);
       setSaleVatView('');
       setSaleDocTitle('');
       setSaleNameOnly(!!settings.ticketNameOnly);
@@ -1829,6 +1834,64 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
             </button>
           )}
 
+          {lines.length > 0 && ticketOptsOpen && (
+            <div className="ticket-quick-tray">
+              <div className="ticket-opts-head">
+                <span>{tr('Opciones de este ticket', 'This ticket options')}</span>
+                <div className="row-gap">
+                  {hasTicketOverrides && (
+                    <button
+                      type="button"
+                      className="link"
+                      onMouseDown={keep}
+                      onClick={() => {
+                        setSaleVatView('');
+                        setSaleDocTitle('');
+                        setSaleNameOnly(!!settings.ticketNameOnly);
+                      }}
+                    >
+                      {tr('Restablecer', 'Reset')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    onMouseDown={keep}
+                    onClick={() => setTicketOptsOpen(false)}
+                    aria-label={tr('Cerrar', 'Close')}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+              <Segmented
+                value={saleVatView}
+                onChange={(v) => {
+                  if (settings.verifactu === 'off') setSaleVatView(v as '' | 'full' | 'note' | 'none');
+                }}
+                options={[
+                  { value: '', label: tr('Ajustes', 'Default') },
+                  { value: 'full', label: tr('Desglose', 'Full VAT') },
+                  { value: 'note', label: tr('IVA incl.', 'VAT incl.') },
+                  { value: 'none', label: tr('Sin IVA', 'No VAT') },
+                ]}
+              />
+              {settings.verifactu !== 'off' && (
+                <small className="muted">{tr('VERI*FACTU activo: el desglose de IVA es obligatorio.', 'VERI*FACTU active: VAT breakdown is required.')}</small>
+              )}
+              <input
+                value={saleDocTitle}
+                onChange={(e) => setSaleDocTitle(e.target.value)}
+                maxLength={40}
+                placeholder={tr('Título (Ticket, Recibo, Albarán, Presupuesto…)', 'Title (Ticket, Receipt, Albarán, Quote…)')}
+              />
+              <label className="bill-check">
+                <input type="checkbox" checked={saleNameOnly} onChange={(e) => setSaleNameOnly(e.target.checked)} />
+                {tr('Solo nombre de la tienda (sin NIF, dirección, teléfono ni logo)', 'Shop name only (no NIF, address, phone or logo)')}
+              </label>
+            </div>
+          )}
+
           {lines.length > 0 && (
             <div className="till-client-row">
               {!hiddenSections?.has('invoices') && (
@@ -1853,7 +1916,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
               )}
               <button
                 type="button"
-                className={`client-chip${isAlbaran ? ' on' : ''}`}
+                className={`client-chip compact${isAlbaran ? ' on' : ''}`}
                 onMouseDown={keep}
                 onClick={toggleAlbaran}
                 disabled={busy}
@@ -1861,6 +1924,17 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
               >
                 <FileText size={15} />
                 <span>{tr('Albarán', 'Albarán')}</span>
+              </button>
+              <button
+                type="button"
+                className={`client-chip compact${ticketOptsOpen || hasTicketOverrides ? ' on' : ''}`}
+                onMouseDown={keep}
+                onClick={() => setTicketOptsOpen((v) => !v)}
+                disabled={busy}
+                title={tr('Personalizar IVA, título o datos en este ticket', 'Customize VAT, title or details on this ticket')}
+              >
+                <SlidersHorizontal size={14} />
+                <span>{tr('Ticket', 'Ticket')}</span>
               </button>
               {(hasCustomer || billA4 || wantBill) && !hiddenSections?.has('invoices') && (
                 <button

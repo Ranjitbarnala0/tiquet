@@ -327,7 +327,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
   }
 
   if (license.state?.blocked && license.state?.lockMode === 'hard') {
-    return <HardLockScreen l={license} onLogout={onLogout} />;
+    return <HardLockScreen l={license} shopName={settings.shopName} onLogout={onLogout} />;
   }
 
   // leaving Ajustes with changes not saved asks first
@@ -495,6 +495,7 @@ export function Shell({ installId, version, user, setUser, lang, onLang, onLogou
               draftKey={`tiquet.bill.${installId}.${user.id}`}
               fix={billFix}
               onFixTaken={() => setBillFix(null)}
+              licenseState={license.state}
             />
           )}
           {screen === 'repairs' && !hidden.has('repairs') && (

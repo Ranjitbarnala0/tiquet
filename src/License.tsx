@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Lock, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Check, Copy, LogOut, Phone, RefreshCw, ShieldAlert } from 'lucide-react';
 import { call } from './api';
 import { dateTime } from './format';
 import { errorText, tr } from './i18n';
@@ -22,6 +22,7 @@ export interface LicenseState {
   forceUpdate: boolean;
   device: string;
   checked: string | null;
+  adsContact?: string | null;
   plan?: string | null;
   expiresAt?: string | null;
   lockMode?: 'soft' | 'hard';
@@ -95,9 +96,14 @@ export function LicenseBanner({ l }: { l: ReturnType<typeof useLicense> }) {
   return (
     <div className={`license-bar${s.blocked ? ' blocked' : s.warn ? ' warn' : ''}`} role={s.blocked ? 'alert' : 'status'}>
       <ShieldAlert size={18} />
+      {s.blocked && <span className="license-pill">{tr('Solo lectura', 'Read-only')}</span>}
       <span>
         {text}
-        {s.message && <b> {s.message}</b>}
+        {s.message ? (
+          <b> {s.message}</b>
+        ) : s.blocked && s.adsContact ? (
+          <b> {s.adsContact}</b>
+        ) : null}
         {s.checked && (s.blocked || s.warn) && (
           <small>
             {' '}
@@ -115,39 +121,93 @@ export function LicenseBanner({ l }: { l: ReturnType<typeof useLicense> }) {
   );
 }
 
-export function HardLockScreen({ l, onLogout }: { l: ReturnType<typeof useLicense>; onLogout: () => void }) {
+export function HardLockScreen({ l, shopName, onLogout }: { l: ReturnType<typeof useLicense>; shopName?: string; onLogout: () => void }) {
   const s = l.state;
+  const [copied, setCopied] = useState(false);
+  const pill =
+    s?.status === 'expired'
+      ? tr('Suscripción caducada', 'Subscription expired')
+      : s?.status === 'lapsed'
+        ? tr('Verificación necesaria', 'Verification required')
+        : tr('Acceso suspendido', 'Access suspended');
   const heading =
     s?.status === 'expired'
       ? tr('Suscripción caducada', 'Subscription expired')
       : s?.status === 'lapsed'
         ? tr('Verificación de licencia necesaria', 'Licence check required')
-        : tr('Tiquet bloqueado en este equipo', 'Tiquet is locked on this device');
+        : tr('Tiquet está bloqueado en este equipo', 'Tiquet is locked on this device');
+  const shopLabel = shopName?.trim();
   const desc =
     s?.status === 'expired'
-      ? tr('La licencia de esta tienda ha caducado. Ponte en contacto con soporte para reactivarla.', 'This shop licence has expired. Contact support to reactivate it.')
+      ? shopLabel
+        ? tr(`La licencia de ${shopLabel} ha caducado. Ponte en contacto con soporte para reactivarla.`, `The licence for ${shopLabel} has expired. Contact support to reactivate it.`)
+        : tr('La licencia de esta tienda ha caducado. Ponte en contacto con soporte para reactivarla.', 'This shop licence has expired. Contact support to reactivate it.')
       : s?.status === 'lapsed'
         ? tr('Este equipo lleva demasiado tiempo sin verificar su licencia. Conéctalo a internet y pulsa Comprobar.', 'This device has been offline too long to verify its licence. Connect to the internet and click Check.')
-        : tr('El acceso a este equipo está suspendido temporalmente. Contacta con soporte para desbloquearlo.', 'Access on this device is temporarily suspended. Contact support to unlock it.');
+        : shopLabel
+          ? tr(`El acceso a la caja y a los datos de ${shopLabel} ha sido desactivado temporalmente por el administrador.`, `Access to the till and data for ${shopLabel} has been temporarily disabled by the administrator.`)
+          : tr('El acceso a este equipo está suspendido temporalmente. Contacta con soporte para desbloquearlo.', 'Access on this device is temporarily suspended. Contact support to unlock it.');
+  const copyId = async () => {
+    if (!s?.device) return;
+    try {
+      await navigator.clipboard?.writeText(s.device);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // clipboard unavailable
+    }
+  };
   return (
-    <div className="fatal" role="alert">
-      <ShieldAlert size={42} />
-      <h2>{heading}</h2>
-      <p>{desc}</p>
-      {s?.message && <p><b>{s.message}</b></p>}
-      <p className="muted small">
-        {tr('Equipo', 'Device')}: <code className="mono">{s?.device || '—'}</code>
-        {s?.expiresAt ? ` · ${tr('Vencimiento', 'Expires')}: ${s.expiresAt}` : ''}
-      </p>
-      <div className="fatal-actions">
-        <button className="btn btn-primary" onClick={l.check} disabled={l.checking}>
-          <RefreshCw size={15} className={l.checking ? 'lan-spin' : undefined} />
-          {tr('Comprobar ahora', 'Check now')}
-        </button>
-        <button className="btn" onClick={onLogout}>
-          <Lock size={15} />
-          {tr('Bloquear', 'Lock')}
-        </button>
+    <div className="hard-lock" role="alert">
+      <div className="hard-lock-card">
+        <div className="hard-lock-icon">
+          <ShieldAlert size={28} />
+        </div>
+        <div className="hard-lock-pill">
+          <i aria-hidden="true" />
+          {pill}
+        </div>
+        <h2>{heading}</h2>
+        <p className="hard-lock-desc">{desc}</p>
+        {s?.message && (
+          <div className="hard-lock-msg">
+            <b>{tr('Mensaje del administrador', 'Message from administrator')}</b>
+            <span>{s.message}</span>
+          </div>
+        )}
+        {s?.adsContact && (
+          <div className="hard-lock-contact">
+            <Phone size={15} />
+            <span>{s.adsContact}</span>
+          </div>
+        )}
+        <div className="hard-lock-meta">
+          <span>
+            {tr('Equipo', 'Device')}: <code className="mono">{s?.device || '—'}</code>
+            {s?.plan ? ` · ${tr('Plan', 'Plan')}: ${s.plan}` : ''}
+            {s?.expiresAt ? ` · ${tr('Vencimiento', 'Expires')}: ${s.expiresAt}` : ''}
+          </span>
+          {s?.device && (
+            <button type="button" className="link" onClick={copyId}>
+              {copied ? <Check size={13} /> : <Copy size={13} />}
+              {copied ? tr('Copiado', 'Copied') : tr('Copiar ID', 'Copy ID')}
+            </button>
+          )}
+        </div>
+        <div className="hard-lock-actions">
+          <button className="btn btn-primary" onClick={l.check} disabled={l.checking}>
+            <RefreshCw size={15} className={l.checking ? 'lan-spin' : undefined} />
+            {tr('Comprobar ahora', 'Check now')}
+          </button>
+          <button className="btn" onClick={onLogout}>
+            <LogOut size={15} />
+            {tr('Cerrar sesión', 'Sign out')}
+          </button>
+        </div>
+        <p className="hard-lock-foot">
+          {s?.checked ? `${tr('Última comprobación', 'Last checked')}: ${dateTime(s.checked)} · ` : ''}
+          {tr('Se reactiva automáticamente en ≤ 5 min tras desbloquear.', 'Automatically unlocks within 5 min once reactivated.')}
+        </p>
       </div>
     </div>
   );

@@ -668,7 +668,7 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
               >
                 <input value={d.ticketCustomTitle ?? ''} onChange={(e) => set('ticketCustomTitle', e.target.value)} maxLength={40} placeholder={tr('Factura simplificada / Ticket', 'Simplified invoice / Ticket')} />
               </Field>
-              <div className="grid3">
+              <div className="grid2">
                 <Toggle checked={d.ticketShowTitle ?? true} onChange={(v) => set('ticketShowTitle', v)} label={tr('Mostrar título', 'Show title')} />
                 <Toggle checked={d.ticketShowItemsCount ?? true} onChange={(v) => set('ticketShowItemsCount', v)} label={tr('Contador artículos', 'Item count')} />
                 <Toggle checked={d.ticketShowPayment ?? true} onChange={(v) => set('ticketShowPayment', v)} label={tr('Desglose de pago', 'Payment block')} />

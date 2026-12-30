@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Ban, Building2, Check, FileDown, FilePlus2, FileText, Lock, Pencil, Plus, Printer, ReceiptText, Search, Share2, Tag, Trash2, TriangleAlert, Undo2, UserRound, Users } from 'lucide-react';
+import { Ban, Building2, Check, FileDown, FilePlus2, FileText, Lock, Palette, Pencil, Plus, Printer, ReceiptText, Search, Share2, Tag, Trash2, TriangleAlert, Undo2, UserRound, Users } from 'lucide-react';
 import { call, toError } from './api';
 import { dateTime, eur, fmt, isoDate, parseMoney, parseVatRates, rate } from './format';
 import { errorText, isPrinterSetup, isTransient, tr, warningText } from './i18n';
+import type { LicenseState } from './License';
 import { cardMachines } from './machines';
 import { customerNif } from './nif';
 import { Paper } from './Paper';
@@ -178,9 +179,10 @@ interface PageProps {
   onFixTaken?: () => void;
   // false while another screen shows: everything typed stays
   active?: boolean;
+  licenseState?: LicenseState | null;
 }
 
-export function Invoices({ user, settings, products, logo, partnerBundle, onSetupPrinter, onSettings, draftKey, fix, onFixTaken, active = true }: PageProps) {
+export function Invoices({ user, settings, products, logo, partnerBundle, onSetupPrinter, onSettings, draftKey, fix, onFixTaken, active = true, licenseState }: PageProps) {
   const [view, setView] = useState<'new' | 'list'>('new');
   const [fixing, setFixing] = useState<TicketRecord | null>(fix ?? null);
   useEffect(() => {
@@ -227,7 +229,7 @@ export function Invoices({ user, settings, products, logo, partnerBundle, onSetu
       </div>
       <div className="bills-body">
         <div hidden={view !== 'new' || !!fixing} className="bills-pane">
-          <BillEditor key={`new-${fresh}`} settings={settings} products={products} logo={logo} onDone={done} onSetupPrinter={onSetupPrinter} onSettings={onSettings} draftKey={draftKey} />
+          <BillEditor key={`new-${fresh}`} settings={settings} products={products} logo={logo} onDone={done} onSetupPrinter={onSetupPrinter} onSettings={onSettings} draftKey={draftKey} admin={user.role === 'admin'} licenseState={licenseState} />
         </div>
         {fixing && (
           <div hidden={view !== 'new'} className="bills-pane">
@@ -244,6 +246,8 @@ export function Invoices({ user, settings, products, logo, partnerBundle, onSetu
               }}
               onSetupPrinter={onSetupPrinter}
               onSettings={onSettings}
+              admin={user.role === 'admin'}
+              licenseState={licenseState}
             />
           </div>
         )}
@@ -284,6 +288,8 @@ interface EditorProps {
   onSetupPrinter?: () => void;
   onSettings?: (s: Settings) => void;
   draftKey?: string;
+  admin?: boolean;
+  licenseState?: LicenseState | null;
 }
 
 function linesOf(t: TicketRecord, net: boolean): LineDraft[] {
@@ -309,7 +315,7 @@ function linesOf(t: TicketRecord, net: boolean): LineDraft[] {
     });
 }
 
-function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupPrinter, onSettings, draftKey }: EditorProps) {
+function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupPrinter, onSettings, draftKey, admin, licenseState }: EditorProps) {
   const toast = useToast();
   const vat = settings.defaultVatBp;
   const [draft] = useState(() => (from ? null : readDraft(draftKey)));
@@ -340,6 +346,20 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
   const [custDir, setCustDir] = useState(false);
   const [custList, setCustList] = useState<CustomerRow[]>([]);
   const [custQ, setCustQ] = useState('');
+  const [designOpen, setDesignOpen] = useState(false);
+  const [savingStyle, setSavingStyle] = useState(false);
+  const saveStyle = async (patch: Partial<Settings>) => {
+    if (savingStyle) return;
+    setSavingStyle(true);
+    try {
+      const saved = await call<Settings>('settings.save', patch);
+      onSettings?.(saved);
+    } catch (e) {
+      toast.error(errorText(e));
+    } finally {
+      setSavingStyle(false);
+    }
+  };
   const [full, setFull] = useState(draft ? !!draft.full : !!from?.customer);
   const [customer, setCustomer] = useState<Customer>(() => ({
     name: '',
@@ -554,6 +574,9 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
     customAt: !vfLocked && customAtIso ? customAtIso : undefined,
     taxLabel: taxLabel.trim() || undefined,
     taxNote: taxNote.trim() || undefined,
+    billTemplate: settings.billTemplate ?? 'executive',
+    billFont: settings.billFont ?? 'sans',
+    billAccent: settings.billAccent ?? '#111111',
   });
   useEffect(() => {
     const n = ++seq.current;
@@ -1118,15 +1141,102 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
             {tr('Así sale', 'This is how it comes out')}
             {number && <small className="mono"> · {number}</small>}
           </span>
-          <Segmented
-            value={format}
-            onChange={setFormatPick}
-            options={[
-              { value: 'a4', label: tr('Hoja A4', 'A4 page') },
-              { value: 'ticket', label: tr('Ticket', 'Receipt') },
-            ]}
-          />
+          <div className="row-gap">
+            {format === 'a4' && admin && (
+              <button
+                type="button"
+                className={`btn sm${designOpen ? ' btn-primary' : ''}`}
+                onClick={() => setDesignOpen((v) => !v)}
+                title={tr('Cambiar plantilla, tipografía o color A4', 'Change A4 template, font or accent color')}
+              >
+                <Palette size={14} />
+                {tr('Diseño', 'Design')}
+              </button>
+            )}
+            <Segmented
+              value={format}
+              onChange={setFormatPick}
+              options={[
+                { value: 'a4', label: tr('Hoja A4', 'A4 page') },
+                { value: 'ticket', label: tr('Ticket', 'Receipt') },
+              ]}
+            />
+          </div>
         </div>
+        {format === 'a4' && admin && designOpen && (
+          <div className="bill-style-bar">
+            <div className="bill-style-row">
+              {[
+                { value: 'executive', label: tr('Editorial Suizo', 'Swiss Editorial') },
+                { value: 'minimal', label: tr('Atelier Clásico', 'Classic Atelier') },
+                { value: 'classic', label: tr('Contemporáneo', 'Contemporary') },
+                { value: 'nordic', label: tr('Nórdico Puro', 'Pure Nordic') },
+                { value: 'monolith', label: tr('Corporativo', 'Corporate') },
+                ...(licenseState?.customTemplates ?? []).map((ct) => ({ value: ct.id, label: ct.name })),
+              ]
+                .filter((o) => !licenseState?.billTemplates?.length || licenseState.billTemplates.includes(o.value))
+                .map((o) => (
+                  <button
+                    key={o.value}
+                    type="button"
+                    disabled={savingStyle}
+                    className={`pick${(settings.billTemplate ?? 'executive') === o.value ? ' on' : ''}`}
+                    onClick={() => saveStyle({ billTemplate: o.value })}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+            </div>
+            <div className="bill-style-row">
+              {([
+                ['sans', tr('Moderna', 'Sans')],
+                ['editorial', 'Editorial'],
+                ['serif', tr('Serif', 'Serif')],
+                ['mono', tr('Mono', 'Mono')],
+              ] as const).map(([f, lbl]) => (
+                <button
+                  key={f}
+                  type="button"
+                  disabled={savingStyle}
+                  className={`pick${(settings.billFont ?? 'sans') === f ? ' on' : ''}`}
+                  onClick={() => saveStyle({ billFont: f })}
+                >
+                  {lbl}
+                </button>
+              ))}
+              <div className="accent-swatches">
+                {([
+                  ['#111111', tr('Blanco y negro', 'Black & white')],
+                  ['#334155', tr('Grafito', 'Graphite')],
+                  ['#1e3a8a', tr('Azul noche', 'Midnight navy')],
+                  ['#065f46', tr('Esmeralda', 'Emerald')],
+                  ['#7f1d1d', tr('Burdeos', 'Burgundy')],
+                  ['#9a3412', tr('Terracota', 'Terracotta')],
+                ] as const).map(([hex, lbl]) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    disabled={savingStyle}
+                    className={`accent-swatch${(settings.billAccent ?? '#111111').toLowerCase() === hex ? ' on' : ''}`}
+                    style={{ background: hex }}
+                    title={lbl}
+                    aria-label={lbl}
+                    onClick={() => saveStyle({ billAccent: hex })}
+                  />
+                ))}
+                <input
+                  type="color"
+                  className="accent-picker"
+                  disabled={savingStyle}
+                  value={/^#[0-9a-f]{6}$/i.test(settings.billAccent ?? '') ? settings.billAccent : '#111111'}
+                  onChange={(e) => saveStyle({ billAccent: e.target.value })}
+                  title={tr('Color personalizado', 'Custom color')}
+                  aria-label={tr('Color personalizado', 'Custom color')}
+                />
+              </div>
+            </div>
+          </div>
+        )}
         <div className="bill-paper">{format === 'a4' ? <SheetView sheets={sheets} busy={previewing} /> : <Paper lines={ticket} logo={logo} cols={settings.columns} modern={settings.ticketStyle !== 'classic'} nameFont={settings.ticketFont} />}</div>
       </aside>
 
