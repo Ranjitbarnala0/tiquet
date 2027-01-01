@@ -358,7 +358,11 @@ fn here(st: &AppState, cmd: &str, a: Value) -> Result<Value> {
         "desk.summary" => {
             st.user()?;
             let conn = st.conn();
-            let low_stock = products::low_stock(&conn)?.len() as i64;
+            let low_stock: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM products WHERE active = 1 AND stock_qty IS NOT NULL AND stock_qty <= min_stock",
+                [],
+                |r| r.get(0),
+            ).unwrap_or(0);
             let ready_repairs: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM repairs WHERE status = 'ready'",
                 [],
@@ -1772,7 +1776,7 @@ fn issue_as(st: &AppState, rec: TicketRecord, s: &Settings, logo: Option<&Logo>,
 fn refund_preview(st: &AppState, me: &SessionUser, r: &RefundIn) -> Result<Value> {
     let conn = st.conn();
     let s = settings::load(&conn)?;
-    let plan = tickets::plan_refund(&conn, r)?;
+    let plan = tickets::plan_refund(&conn, &s, r)?;
     let issued_at = tickets::now();
     let tag = tickets::series_tag("refund", plan.original.customer.as_ref().is_some_and(tickets::Customer::is_fiscal), plan.original.training);
     let (_, _, number) = tickets::next_number(&conn, &s.ticket_prefix, &tag, &issued_at)?;

@@ -338,7 +338,7 @@ interface Props {
 
 type Charge = { method: Method; machine: number | null; tendered: number | null; splits?: PaymentSplits; print: boolean; invoice: boolean };
 
-function Cell({ label, cents, dot, strong, minus }: { label: string; cents: number; dot?: 'cash' | 'card' | 'bizum' | 'recharge' | 'expense'; strong?: boolean; minus?: boolean }) {
+function Cell({ label, cents, dot, strong, minus }: { label: string; cents: number; dot?: 'cash' | 'card' | 'bizum' | 'other' | 'recharge' | 'expense'; strong?: boolean; minus?: boolean }) {
   return (
     <span className={`strip-cell${strong ? ' strong' : ''}`}>
       <small>
@@ -360,6 +360,7 @@ const DayStrip = memo(function DayStrip({ s, settings }: { s: DaySummary; settin
   const sumById = new Map(s.machines.map((m) => [m.id, m.salesCents]));
   const knownCardsSum = splitCards ? cards.reduce((acc, m) => acc + (sumById.get(m.id) ?? 0), 0) : 0;
   const otherCardCents = splitCards ? s.cardCents - knownCardsSum : 0;
+  const showPayExtras = on.includes('card') || on.includes('cash') || on.includes('total');
   return (
     <div className="strip">
       {on.includes('cash') && <Cell label={tr('Efectivo', 'Cash')} cents={s.cashCents} dot="cash" />}
@@ -374,7 +375,8 @@ const DayStrip = memo(function DayStrip({ s, settings }: { s: DaySummary; settin
         ) : (
           <Cell label={tr('Tarjeta', 'Card')} cents={s.cardCents} dot="card" />
         ))}
-      {s.bizumCents !== 0 && on.includes('card') && <Cell label="Bizum" cents={s.bizumCents} dot="bizum" />}
+      {s.bizumCents !== 0 && showPayExtras && <Cell label="Bizum" cents={s.bizumCents} dot="bizum" />}
+      {s.otherCents !== 0 && showPayExtras && <Cell label={tr('Transf.', 'Transfer')} cents={s.otherCents} dot="other" />}
       {on.includes('recharge') && <Cell label={tr('Recargas', 'Recharges')} cents={s.rechargeCents} dot="recharge" />}
       {on.includes('total') && <Cell label={tr('Total', 'Total')} cents={s.totalCents} strong />}
       {on.includes('expense') && <Cell label={tr('Gastos', 'Expenses')} cents={s.expenseCents} dot="expense" minus />}
@@ -479,6 +481,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
   const [choosing, setChoosing] = useState(false);
   const [given, setGiven] = useState('');
   const [splitText, setSplitText] = useState({ cash: '', card: '', bizum: '', transfer: '' });
+  const splitCashAuto = useRef(false);
   const [discOpen, setDiscOpen] = useState(false);
   const [discVal, setDiscVal] = useState('');
   const [discMode, setDiscMode] = useState<'pct' | 'eur'>('pct');
@@ -1017,6 +1020,8 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
     setMethod(m);
     setMachine(firstCard);
     setGiven('');
+    setSplitText({ cash: '', card: '', bizum: '', transfer: '' });
+    splitCashAuto.current = false;
     openedAt.current = performance.now();
     burst.current = { text: '', last: 0, fast: 0, given: '' };
     setInvoice(withInvoice || total > limit || hasCustomer);
@@ -1173,6 +1178,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
       setPaying(false);
       setGiven('');
       setSplitText({ cash: '', card: '', bizum: '', transfer: '' });
+      splitCashAuto.current = false;
       setInvoice(false);
       setBillA4(false);
       setWantBill(false);
@@ -1374,7 +1380,10 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
         } else if (e.key === 'F1' || e.key === 'F2' || e.key === 'F3') {
           e.preventDefault();
           setMethod(e.key === 'F1' ? 'cash' : e.key === 'F2' ? 'card' : 'bizum');
-        } else if (method === 'card' && several && cards[Number(e.key) - 1] && !(e.target as HTMLElement).closest?.('input, textarea')) {
+        } else if (e.key === 'F5' && settings.payTransfer !== false) {
+          e.preventDefault();
+          setMethod('transfer');
+        } else if ((method === 'card' || (method === 'mixed' && splits.cardCents > 0)) && several && cards[Number(e.key) - 1] && !(e.target as HTMLElement).closest?.('input, textarea')) {
           e.preventDefault();
           setMachine(cards[Number(e.key) - 1].id);
         } else if (method === 'cash' && !(e.target as HTMLElement).closest?.('input, textarea') && /^[\d.,]$/.test(e.key)) {
@@ -2051,7 +2060,10 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
                 {METHODS.filter((m) => m.id !== 'transfer' || settings.payTransfer !== false).map((m) => (
                   <button key={m.id} className={`method${method === m.id ? ' on' : ''}`} onMouseDown={keep} onClick={() => {
                     setMethod(m.id);
-                    if (m.id === 'mixed' && splitSum === 0) setSplitText({ cash: fmt(total), card: '', bizum: '', transfer: '' });
+                    if (m.id === 'mixed' && splitSum === 0) {
+                      splitCashAuto.current = true;
+                      setSplitText({ cash: fmt(total), card: '', bizum: '', transfer: '' });
+                    }
                   }}>
                     <m.icon size={20} />
                     <span>{m.label()}</span>
@@ -2098,20 +2110,56 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
                       ['card', tr('Tarjeta', 'Card')],
                       ['bizum', 'Bizum'],
                       ['transfer', tr('Transferencia', 'Transfer')],
-                    ] as const).map(([key, label]) => (
-                      <label key={key} className="field">
-                        <span className="field-label">{label}</span>
-                        <div className="money-input">
-                          <input
-                            value={splitText[key]}
-                            onChange={(e) => setSplitText((cur) => ({ ...cur, [key]: e.target.value }))}
-                            placeholder="0,00"
-                            inputMode="decimal"
-                          />
-                          <span>€</span>
-                        </div>
-                      </label>
-                    ))}
+                    ] as const).map(([key, label]) => {
+                      const rem = total - splitSum;
+                      const curVal = splits[`${key}Cents`];
+                      const nextVal = curVal + rem;
+                      return (
+                        <label key={key} className="field">
+                          <span className="field-label">{label}</span>
+                          <div className="money-input">
+                            <input
+                              value={splitText[key]}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (key === 'cash') {
+                                  splitCashAuto.current = false;
+                                  setSplitText((cur) => ({ ...cur, cash: val }));
+                                } else {
+                                  setSplitText((cur) => {
+                                    const next = { ...cur, [key]: val };
+                                    if (splitCashAuto.current) {
+                                      const others =
+                                        Math.max(0, parseMoney(next.card || '0', 999_999_999) ?? 0) +
+                                        Math.max(0, parseMoney(next.bizum || '0', 999_999_999) ?? 0) +
+                                        Math.max(0, parseMoney(next.transfer || '0', 999_999_999) ?? 0);
+                                      next.cash = others >= total ? '' : fmt(total - others);
+                                    }
+                                    return next;
+                                  });
+                                }
+                              }}
+                              placeholder="0,00"
+                              inputMode="decimal"
+                            />
+                            {rem !== 0 && nextVal >= 0 && (
+                              <button
+                                type="button"
+                                className="split-resto"
+                                onMouseDown={keep}
+                                onClick={() => {
+                                  if (key === 'cash') splitCashAuto.current = false;
+                                  setSplitText((cur) => ({ ...cur, [key]: nextVal > 0 ? fmt(nextVal) : '' }));
+                                }}
+                              >
+                                {tr('Resto', 'Rest')}
+                              </button>
+                            )}
+                            <span>€</span>
+                          </div>
+                        </label>
+                      );
+                    })}
                   </div>
                   <div className={`change${splitBad ? ' short' : ''}`}>
                     <span>{splitBad ? tr('Diferencia por repartir', 'Remaining') : tr('Cuadrado', 'Balanced')}</span>
@@ -2389,6 +2437,7 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
           line={editing ? toDraft(editing) : undefined}
           products={products}
           defaultVat={settings.defaultVatBp}
+          customVatRates={settings.customVatRates}
           admin={admin}
           onCatalogue={onCatalogue}
           onClose={() => {

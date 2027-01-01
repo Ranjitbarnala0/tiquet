@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Banknote, CreditCard, Smartphone, SmartphoneCharging, type LucideIcon } from 'lucide-react';
 import { call, toError } from './api';
-import { eur, fmt, isoDate, parseMoney, rate, VAT_RATES } from './format';
+import { eur, fmt, isoDate, parseMoney, parseVatRates, rate } from './format';
 import { errorText, tr } from './i18n';
 import { machineName, rechargeMachines } from './machines';
 import { useToast } from './toast';
@@ -83,11 +83,12 @@ export function useEntrySave(onChanged: () => void) {
   );
 }
 
-// cash and card, and what an older entry was paid with if it was neither
-const pays = (now: BookMethod = 'cash'): { value: BookMethod; label: string }[] => [
+// cash and card, plus bizum/transfer when enabled in settings or already on the entry
+const pays = (s: Settings, now: BookMethod = 'cash'): { value: BookMethod; label: string }[] => [
   { value: 'cash', label: tr('Efectivo', 'Cash') },
   { value: 'card', label: tr('Tarjeta', 'Card') },
-  ...(now === 'bizum' ? [{ value: now, label: 'Bizum' }] : now === 'transfer' ? [{ value: now, label: tr('Transferencia', 'Transfer') }] : []),
+  ...(s.payBizum || now === 'bizum' ? [{ value: 'bizum' as const, label: 'Bizum' }] : []),
+  ...(s.payTransfer !== false || now === 'transfer' ? [{ value: 'transfer' as const, label: tr('Transferencia', 'Transfer') }] : []),
 ];
 
 // the ways a recharge can be done: in cash, or on each machine that does them
@@ -287,6 +288,8 @@ export function ExpenseModal({
   useEffect(() => setGuessed(false), [concept, text]);
   const [recent, setRecent] = useState<Quick[]>([]);
   const amountRef = useRef<HTMLInputElement>(null);
+  const fromClick = useRef(false);
+  const vatRates = useMemo(() => [...new Set([...parseVatRates(settings.customVatRates), vatBp])], [settings.customVatRates, vatBp]);
 
   useEffect(() => {
     call<Quick[]>('book.quick')
@@ -300,11 +303,13 @@ export function ExpenseModal({
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
+    const clicked = fromClick.current;
+    fromClick.current = false;
     if (!parsed) {
       amountRef.current?.focus();
       return;
     }
-    if (!(typed && typed > 0) && !guessed) {
+    if (!clicked && !(typed && typed > 0) && !guessed) {
       setGuessed(true);
       amountRef.current?.focus();
       return;
@@ -379,7 +384,7 @@ export function ExpenseModal({
             />
             <span>€</span>
           </div>
-          <Segmented value={method} onChange={setMethod} options={pays(entry?.method)} />
+          <Segmented value={method} onChange={setMethod} options={pays(settings, entry?.method)} />
         </div>
         {guessed && parsed && !(typed && typed > 0) && (
           <p className="form-error">
@@ -391,7 +396,7 @@ export function ExpenseModal({
             {tr('Importe alto', 'Large amount')}: {eur(parsed.cents)}. {tr('Pulsa Enter otra vez para apuntarlo.', 'Press Enter again to save it.')}
           </p>
         )}
-        <button className="btn btn-expense btn-xl" disabled={!parsed}>
+        <button className="btn btn-expense btn-xl" disabled={!parsed} onMouseDown={() => { fromClick.current = true; }}>
           {parsed ? `${entry ? tr('Guardar', 'Save') : tr('Apuntar gasto', 'Save expense')} · ${eur(parsed.cents)}` : tr('Escribe qué y cuánto', 'Type what and how much')}
           <kbd className="on-dark">Enter</kbd>
         </button>
@@ -411,7 +416,7 @@ export function ExpenseModal({
             </Field>
             <Field label={tr('IVA incluido', 'VAT included')}>
               <select value={vatBp} onChange={(e) => setVatBp(Number(e.target.value))}>
-                {VAT_RATES.map((v) => (
+                {vatRates.map((v) => (
                   <option key={v} value={v}>
                     {rate(v)}
                   </option>

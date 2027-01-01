@@ -1478,6 +1478,9 @@ fn clamp_text(text: &str, f: Font, max_w: f32) -> String {
 }
 
 fn report_pay_label(s: &Settings, r: &crate::book::Row) -> String {
+    if let Some(sp) = r.splits {
+        return crate::layout::mixed_summary(s, &sp, r.machine);
+    }
     let base = method_label(&r.method);
     if let Some(m) = r.machine {
         if r.source == "recharge" || r.method != "card" || s.several_machines() {

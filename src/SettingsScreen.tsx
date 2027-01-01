@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BadgeCheck, CreditCard, Download, FileText, FolderOpen, HardDrive, History, ImagePlus, LifeBuoy, Mail, Network, Printer, ReceiptText, RefreshCw, ScanSearch, ShoppingBag, Store, Trash2, Users as UsersIcon, Wrench } from 'lucide-react';
 import { call, native } from './api';
-import { dateTime, fmt, parseMoney, rate, VAT_RATES } from './format';
+import { dateTime, fmt, parseMoney, parseVatRates, rate } from './format';
 import { errorText, printerStateText, tr, warningText, type Lang } from './i18n';
 import type { LicenseState } from './License';
 import { LanTab } from './Lan';
@@ -449,7 +449,7 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
                       ['cash', tr('Efectivo', 'Cash')],
                       ['card', tr('Tarjeta', 'Card')],
                       ['bizum', 'Bizum'],
-                      ['other', tr('Transf. / Mixto', 'Transf. / Mixed')],
+                      ['other', tr('Transferencia', 'Transfer')],
                       ['recharge', tr('Recargas', 'Recharges')],
                       ['expense', tr('Gastos', 'Expenses')],
                     ] as const
@@ -784,7 +784,7 @@ export function SettingsScreen({ onRestored, onDirty, request, settings, onSaved
                 </Field>
                 <Field label={tr('IVA por defecto', 'Default VAT')} hint={tr('Para artículos libres y productos nuevos', 'For custom items and new products')}>
                   <select value={d.defaultVatBp} onChange={(e) => set('defaultVatBp', Number(e.target.value))}>
-                    {[...new Set([...VAT_RATES, d.defaultVatBp])].map((r) => (
+                    {[...new Set([...parseVatRates(d.customVatRates), d.defaultVatBp])].map((r) => (
                       <option key={r} value={r}>
                         {rate(r)}
                       </option>

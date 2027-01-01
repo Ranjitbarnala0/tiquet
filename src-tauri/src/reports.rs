@@ -154,11 +154,17 @@ fn collect(conn: &Connection, from: &str, to: &str, fill: Option<(NaiveDate, Nai
         s.total_cents += total;
         s.items += items;
         if method == "mixed" {
-            for (k, v) in [("cash", sc), ("card", sk), ("bizum", sb), ("transfer", st)] {
-                if v != 0 {
-                    let m = methods.entry(k.to_string()).or_default();
-                    m.0 += sale as i64;
-                    m.1 += v;
+            if sc == 0 && sk == 0 && sb == 0 && st == 0 {
+                let m = methods.entry(method).or_default();
+                m.0 += sale as i64;
+                m.1 += total;
+            } else {
+                for (k, v) in [("cash", sc), ("card", sk), ("bizum", sb), ("transfer", st)] {
+                    if v != 0 {
+                        let m = methods.entry(k.to_string()).or_default();
+                        m.0 += sale as i64;
+                        m.1 += v;
+                    }
                 }
             }
         } else {

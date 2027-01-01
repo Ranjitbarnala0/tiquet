@@ -108,6 +108,8 @@ interface Draft {
   note: string;
   nameOnly?: boolean;
   docTitle?: string;
+  splitText?: { cash: string; card: string; bizum: string; transfer: string };
+  machine?: number;
 }
 
 function readDraft(key?: string): Draft | null {
@@ -342,7 +344,20 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
   const [taxLabel, setTaxLabel] = useState(from?.taxLabel ?? settings.taxLabel ?? 'IVA');
   const [taxNote, setTaxNote] = useState(from?.taxNote ?? '');
   const [customRate, setCustomRate] = useState('');
-  const [splitText, setSplitText] = useState({ cash: '', card: '', bizum: '', transfer: '' });
+  const [splitText, setSplitText] = useState(() => {
+    if (draft?.splitText) return draft.splitText;
+    const sp = from?.payment.splits;
+    if (sp) {
+      return {
+        cash: sp.cashCents ? fmt(sp.cashCents) : '',
+        card: sp.cardCents ? fmt(sp.cardCents) : '',
+        bizum: sp.bizumCents ? fmt(sp.bizumCents) : '',
+        transfer: sp.transferCents ? fmt(sp.transferCents) : '',
+      };
+    }
+    return { cash: '', card: '', bizum: '', transfer: '' };
+  });
+  const splitCashAuto = useRef(false);
   const [custDir, setCustDir] = useState(false);
   const [custList, setCustList] = useState<CustomerRow[]>([]);
   const [custQ, setCustQ] = useState('');
@@ -376,7 +391,7 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
   });
   const [method, setMethod] = useState<Method>(draft?.method ?? from?.payment.method ?? 'cash');
   const cards = useMemo(() => cardMachines(settings), [settings]);
-  const [machine, setMachine] = useState<number>(() => from?.payment.machine ?? (cards.some((m) => m.id === settings.cardMachine) ? settings.cardMachine : (cards[0]?.id ?? 0)));
+  const [machine, setMachine] = useState<number>(() => draft?.machine ?? from?.payment.machine ?? (cards.some((m) => m.id === settings.cardMachine) ? settings.cardMachine : (cards[0]?.id ?? 0)));
   // A4 or ticket: what Ajustes says (by itself, A4 as soon as this PC has an
   // A4 printer) until someone chooses here
   const [formatPick, setFormatPick] = useState<Format | null>(null);
@@ -530,12 +545,12 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
   useEffect(() => {
     if (!draftKey || from) return;
     try {
-      if (typed) localStorage.setItem(draftKey, JSON.stringify({ at: Date.now(), saleId: saleId.current, full, customer, lines, method, showVat, vatChosen: vatChosen.current, net, note, nameOnly, docTitle } satisfies Draft));
+      if (typed) localStorage.setItem(draftKey, JSON.stringify({ at: Date.now(), saleId: saleId.current, full, customer, lines, method, showVat, vatChosen: vatChosen.current, net, note, nameOnly, docTitle, splitText, machine } satisfies Draft));
       else localStorage.removeItem(draftKey);
     } catch {
       // a full disk loses only the draft
     }
-  }, [draftKey, from, typed, full, customer, lines, method, showVat, net, note, nameOnly, docTitle, idTaken]);
+  }, [draftKey, from, typed, full, customer, lines, method, showVat, net, note, nameOnly, docTitle, splitText, machine, idTaken]);
 
   // what is still needed, said in words next to the button
   const issuerNif = ((settings.billIdentityMode !== 'shop' ? settings.billNif : '') ?? '').trim() || settings.shopNif.trim();
@@ -1037,7 +1052,10 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
             value={method}
             onChange={(m) => {
               setMethod(m);
-              if (m === 'mixed' && splitSum === 0) setSplitText({ cash: fmt(total), card: '', bizum: '', transfer: '' });
+              if (m === 'mixed' && splitSum === 0) {
+                splitCashAuto.current = true;
+                setSplitText({ cash: fmt(total), card: '', bizum: '', transfer: '' });
+              }
             }}
             options={(['cash', 'card', 'bizum', 'transfer', 'mixed'] as Method[])
               .filter((m) => m !== 'transfer' || settings.payTransfer !== false)
@@ -1051,14 +1069,54 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
                   ['card', tr('Tarjeta', 'Card')],
                   ['bizum', 'Bizum'],
                   ['transfer', tr('Transferencia', 'Transfer')],
-                ] as const).map(([key, label]) => (
-                  <Field key={key} label={label}>
-                    <div className="money-input">
-                      <input value={splitText[key]} onChange={(e) => setSplitText((cur) => ({ ...cur, [key]: e.target.value }))} placeholder="0,00" inputMode="decimal" />
-                      <span>€</span>
-                    </div>
-                  </Field>
-                ))}
+                ] as const).map(([key, label]) => {
+                  const rem = total - splitSum;
+                  const curVal = splits[`${key}Cents`];
+                  const nextVal = curVal + rem;
+                  return (
+                    <Field key={key} label={label}>
+                      <div className="money-input">
+                        <input
+                          value={splitText[key]}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (key === 'cash') {
+                              splitCashAuto.current = false;
+                              setSplitText((cur) => ({ ...cur, cash: val }));
+                            } else {
+                              setSplitText((cur) => {
+                                const next = { ...cur, [key]: val };
+                                if (splitCashAuto.current) {
+                                  const others =
+                                    Math.max(0, parseMoney(next.card || '0', 999_999_999) ?? 0) +
+                                    Math.max(0, parseMoney(next.bizum || '0', 999_999_999) ?? 0) +
+                                    Math.max(0, parseMoney(next.transfer || '0', 999_999_999) ?? 0);
+                                  next.cash = others >= total ? '' : fmt(total - others);
+                                }
+                                return next;
+                              });
+                            }
+                          }}
+                          placeholder="0,00"
+                          inputMode="decimal"
+                        />
+                        {rem !== 0 && nextVal >= 0 && (
+                          <button
+                            type="button"
+                            className="split-resto"
+                            onClick={() => {
+                              if (key === 'cash') splitCashAuto.current = false;
+                              setSplitText((cur) => ({ ...cur, [key]: nextVal > 0 ? fmt(nextVal) : '' }));
+                            }}
+                          >
+                            {tr('Resto', 'Rest')}
+                          </button>
+                        )}
+                        <span>€</span>
+                      </div>
+                    </Field>
+                  );
+                })}
               </div>
               <p className={`bill-hint${splitSum !== total ? ' field-error' : ''}`}>
                 {splitSum === total ? tr('Pago mixto cuadrado.', 'Split payment balanced.') : `${tr('Diferencia', 'Difference')}: ${eur(total - splitSum)}`}

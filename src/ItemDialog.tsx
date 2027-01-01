@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Minus, PackagePlus, Plus, Trash2 } from 'lucide-react';
 import { call } from './api';
-import { eur, fmt, norm, parseMoney, rate, VAT_RATES } from './format';
+import { eur, fmt, norm, parseMoney, parseVatRates, rate } from './format';
 import { errorText, tr } from './i18n';
 import { useToast } from './toast';
 import type { Product } from './types';
@@ -21,6 +21,7 @@ interface Props {
   line?: ItemDraft;
   products: Product[];
   defaultVat: number;
+  customVatRates?: string;
   admin: boolean;
   onDone: (item: ItemDraft) => void;
   onRemove?: () => void;
@@ -31,7 +32,7 @@ interface Props {
 // One form for both: adding an item that is not in the catalogue (it can be
 // saved as a product on the way) and changing a line already on the ticket
 // (name, price, quantity, VAT; the product's own price too if wanted).
-export function ItemDialog({ line, products, defaultVat, admin, onDone, onRemove, onClose, onCatalogue }: Props) {
+export function ItemDialog({ line, products, defaultVat, customVatRates, admin, onDone, onRemove, onClose, onCatalogue }: Props) {
   const toast = useToast();
   const editing = !!line;
   const [name, setName] = useState(line?.name ?? '');
@@ -77,11 +78,12 @@ export function ItemDialog({ line, products, defaultVat, admin, onDone, onRemove
       if (!editing && !id && same) id = same.id;
       if (canSave && save) {
         const p = await call<Product>('products.save', {
+          ...(same ?? {}),
           id: same?.id ?? 0,
           name: name.trim(),
           priceCents: cents,
           vatBp: vat,
-          barcode: same?.barcode || barcode.trim(),
+          barcode: barcode.trim() || same?.barcode || '',
           favorite: favorite || !!same?.favorite,
           active: true,
         });
@@ -178,7 +180,7 @@ export function ItemDialog({ line, products, defaultVat, admin, onDone, onRemove
           </Field>
         </div>
         <Field label="IVA">
-          <Segmented value={vat} onChange={setVat} options={[...new Set([...VAT_RATES, vat])].map((r) => ({ value: r, label: rate(r) }))} />
+          <Segmented value={vat} onChange={setVat} options={[...new Set([...parseVatRates(customVatRates), vat])].map((r) => ({ value: r, label: rate(r) }))} />
         </Field>
 
         {canSave && (

@@ -634,7 +634,8 @@ pub fn export(conn: &Connection, s: &Settings, r: &Range) -> Result<PathBuf> {
                 COALESCE((SELECT SUM(base_cents) FROM ticket_vat WHERE ticket_id = t.id), t.total_cents),
                 COALESCE((SELECT SUM(vat_cents) FROM ticket_vat WHERE ticket_id = t.id), 0),
                 (SELECT CASE WHEN COUNT(*) = 1 THEN MAX(vat_bp) END FROM ticket_vat WHERE ticket_id = t.id),
-                t.machine_id, t.machine_cost_cents
+                t.machine_id, t.machine_cost_cents,
+                t.split_cash_cents, t.split_card_cents, t.split_bizum_cents, t.split_transfer_cents
          FROM tickets t WHERE t.issued_at >= ?1 AND t.issued_at <= ?2 AND t.training = 0 AND t.voided_at IS NULL",
     )?;
     let tickets = stmt.query_map(params![from, to], |r| {
@@ -650,16 +651,27 @@ pub fn export(conn: &Connection, s: &Settings, r: &Range) -> Result<PathBuf> {
             r.get::<_, Option<i64>>(8)?,
             r.get::<_, Option<i64>>(9)?,
             r.get::<_, i64>(10)?,
+            crate::tickets::PaymentSplits {
+                cash_cents: r.get(11)?,
+                card_cents: r.get(12)?,
+                bizum_cents: r.get(13)?,
+                transfer_cents: r.get(14)?,
+            },
         ))
     })?;
     for t in tickets {
-        let (at, number, kind, total, method, user, base, vat, rate, on, cost) = t?;
+        let (at, number, kind, total, method, user, base, vat, rate, on, cost, sp) = t?;
+        let pay_col = if method == "mixed" && !sp.is_zero() {
+            cell(&crate::layout::mixed_summary(s, &sp, on))
+        } else {
+            method_label(&method).to_string()
+        };
         let fields = [
             datetime(&at),
             format!("Ticket {number}"),
             if kind == "refund" { "Devolución".into() } else { "Venta".into() },
             String::new(),
-            method_label(&method).to_string(),
+            pay_col,
             machine(on),
             plain(base),
             rate.map(plain).unwrap_or_else(|| "varios".into()),

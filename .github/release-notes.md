@@ -1,10 +1,22 @@
-Download `Tiquet_1.17.1_x64-setup.exe` below and run it. Runs on Windows 10 and 11 (64-bit) and needs no administrator rights. Built and tested on a clean GitHub Windows machine, not on a developer's PC.
+Download `Tiquet_1.17.2_x64-setup.exe` below and run it. Runs on Windows 10 and 11 (64-bit) and needs no administrator rights. Built and tested on a clean GitHub Windows machine, not on a developer's PC.
 
 The installer is not code-signed yet: if Windows says "Windows protected your PC", click **More info** and then **Run anyway**.
 
 **Upgrading:** from 1.8.2 or later there is nothing to do, Tiquet updates itself when the till is free. **From 1.3 to 1.8.1:** Tiquet offers this version by itself; press **Actualizar ahora** once. **From 1.0, 1.1 or 1.2:** run this installer once over the old version. The database upgrades itself on first start, after a copy of it is kept.
 
-New in 1.17.1: **on-the-spot ticket & A4 bill customization, upgraded shop lock screen, and direct remote lock controls.**
+New in 1.17.2: **expenses always visible on `Venta`, mixed payments split across card machines and cash everywhere, and 14 deep-audit bug fixes.**
+
+- **Expenses (`Gastos`) and `Queda` are never clipped off-screen on `Venta`.** At 1366 px laptop resolution with multiple card machines, `.board` and the bottom `DayStrip` previously overflowed horizontally, hiding `Gastos` and `Queda` behind scrollbars. Now `.board` wraps cleanly into a balanced grid (`3×2` / `4×2` when ≥ 6 columns, single tall row on wide ≥ 1650 px screens) and `DayStrip` wraps seamlessly so every column and total—including **Gastos**, **Bizum**, **Transf.**, and **Queda**—stays visible at all times.
+- **Mixed payments now appear inside each selected card machine, Cash, Bizum, and Transfer column.** Previously `Board.tsx` dumped every mixed sale into `Transf. / Mixto` while the bottom totals split it by machine. Now every column, `Hoy` (`Efectivo` / `Tarjeta` / `Por máquina` filters, counts, row amounts, and detail header), thermal receipts, A4 sales sheets, thermal batch reports, and CSV exports reconcile to the exact cent with per-machine split breakdowns.
+- **Faster Mixed Payment checkout & draft preservation.** Fixed broken `F5` (Transfer) and `1..9` card-machine shortcuts during mixed checkout, added auto-balancing of untouched Cash plus 1-click **Resto** buttons in `Venta` and `Facturas`, and fixed `Facturas` wiping mixed payment splits when correcting or restoring a draft of a mixed invoice.
+- **Data-loss & UX fixes across `Gasto`, `+ Artículo (F4)`, `Hoy`, and core backend.**
+  - Updating an existing product from `+ Artículo (F4)` now preserves `stockQty`, `minStock`, `costCents`, `category`, and `unit` instead of wiping inventory tracking.
+  - `Gasto` modal now offers **Bizum** and **Transferencia**, respects custom VAT rates, and saves immediately on explicit button click without needing a second click.
+  - `Hoy` automatically rolls forward across midnight when viewing Today, and one-tap payment switching now includes **Transferencia**.
+  - Core refuses invalid `"mixed"` transitions on `tickets.payment` and refunds, assigns an active card machine when refunding a cash sale onto card, preserves legacy zero-split mixed rows in `reports::summary`, and fixes `desk.summary` low-stock count beyond 50 items.
+  - Fixed a New Year's Day (`01-01`) date rollover bug in the correction unit test.
+
+Also in 1.17.1: **on-the-spot ticket & A4 bill customization, upgraded shop lock screen, and direct remote lock controls.**
 
 - **On-the-spot ticket customization right on `Venta`.** New compact **Ticket** button next to **Albarán** opens an inline tray above the payment buttons to change VAT display (`Ajustes`, `Desglose`, `IVA incl.`, `Sin IVA`), set a custom document title (`Ticket`, `Recibo`, `Albarán`, `Presupuesto`…), or toggle **Solo nombre de la tienda (sin datos)** without opening the checkout modal or leaving the sale screen. Stays synced with `F12` checkout.
 - **On-the-spot A4 design switcher right in `Facturas`.** Admins can now press **Diseño** on the live A4 preview header to switch template (**Editorial Suizo**, **Atelier Clásico**, **Contemporáneo**, **Nórdico Puro**, **Corporativo**, or remote custom templates), font, and accent color directly while writing an invoice—updating the preview immediately without navigating to `Ajustes`.

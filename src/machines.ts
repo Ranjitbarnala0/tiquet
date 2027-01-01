@@ -39,5 +39,6 @@ export function payOptions(s: Settings, now?: Payment): PayOption[] {
     out.push({ value: payValue(now), label: now.machine ? machineName(s, now.machine) : tr('Tarjeta', 'Card'), method: 'card', machine: now.machine ?? null });
   }
   if (s.payBizum || now?.method === 'bizum') out.push(bizumOption());
+  if (s.payTransfer !== false || now?.method === 'transfer') out.push({ value: 'transfer', label: tr('Transferencia', 'Transfer'), method: 'transfer', machine: null });
   return out;
 }

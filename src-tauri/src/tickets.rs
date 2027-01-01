@@ -1329,7 +1329,7 @@ pub fn correction_time(conn: &Connection, s: &Settings, replaces: Option<i64>) -
 // Shared by the preview and the real refund so both always agree. Only units
 // still on the ticket can be returned: what other refunds already took back
 // is subtracted, unless that refund was voided.
-pub fn plan_refund(conn: &Connection, a: &RefundIn) -> Result<RefundPlan> {
+pub fn plan_refund(conn: &Connection, s: &Settings, a: &RefundIn) -> Result<RefundPlan> {
     let original = load(conn, a.id)?;
     if original.kind != "sale" || original.voided_at.is_some() {
         return fail("E_REFUND_INVALID");
@@ -1382,9 +1382,13 @@ pub fn plan_refund(conn: &Connection, a: &RefundIn) -> Result<RefundPlan> {
     if totals.total_cents >= 0 {
         return fail("E_REFUND_INVALID");
     }
-    // a card goes back through the machine that charged it
-    let machine = original.payment.machine.filter(|_| a.method == "card");
-    let payment = Payment { method: method(&a.method)?, tendered_cents: totals.total_cents, change_cents: 0, machine, splits: None };
+    // a refund takes one method; a card goes back through the machine that charged it, or the shop's active card machine
+    let pay_method = method(&a.method)?;
+    if pay_method == "mixed" {
+        return fail("E_INVALID:method");
+    }
+    let machine = s.paid_on(&pay_method, original.payment.machine).map(|m| m.id);
+    let payment = Payment { method: pay_method, tendered_cents: totals.total_cents, change_cents: 0, machine, splits: None };
     let reason = a.reason.trim().chars().take(200).collect();
     Ok(RefundPlan { original, lines, totals, payment, reason })
 }
@@ -1397,7 +1401,7 @@ pub fn refund(conn: &mut Connection, user: &SessionUser, s: &Settings, a: &Refun
         drop(tx);
         return load(conn, existing);
     }
-    let plan = plan_refund(&tx, a)?;
+    let plan = plan_refund(&tx, s, a)?;
     // practice and real money never mix
     if plan.original.training != s.training {
         return fail("E_TRAINING");
@@ -1740,6 +1744,9 @@ pub fn list(conn: &Connection, q: &ListQuery) -> Result<Vec<TicketSummary>> {
 // is put right on the ticket itself, with who changed it and when.
 pub fn set_payment(conn: &mut Connection, s: &Settings, id: i64, to: &str, asked: Option<i64>, by: &str) -> Result<()> {
     let to = method(to)?;
+    if to == "mixed" {
+        return fail("E_INVALID:method");
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row: Option<(String, Option<i64>, i64)> = tx
         .query_row("SELECT payment_method, machine_id, total_cents FROM tickets WHERE id = ?1 AND voided_at IS NULL", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -2077,16 +2084,21 @@ mod tests {
         // a bill from an earlier day: only when the caller may (the owner,
         // VERI*FACTU off), never by default
         let year = &now()[..4];
-        let day = if now()[5..10] == *"01-01" { "12-31" } else { "01-01" };
-        let yesterday = old_ticket(&conn, &format!("{year}-{day}T10:00:00"));
-        let late = SaleOpts { replaces: Some(yesterday), ..SaleOpts::default() };
-        assert_eq!(sell(&mut conn, &user, &s, vec![line("Cable", 2, 690)], &cash(None), &late).unwrap_err().0, "E_VOID_OLD");
-        let owner = SaleOpts { any_day: true, ..late };
-        let (fixed, _) = sell(&mut conn, &user, &s, vec![line("Cable", 2, 690)], &cash(None), &owner).unwrap();
-        assert!(load(&conn, yesterday).unwrap().voided_at.is_some());
-        // it stays on the day it was sold: that day's cash and today's are untouched
-        assert_eq!(fixed.issued_at, load(&conn, yesterday).unwrap().issued_at);
-        assert!(fixed.number.starts_with(&format!("T{year}")), "{}", fixed.number);
+        let training_target = if now()[5..10] == *"01-01" {
+            // Jan 1 has no earlier day in the same year (previous day is closed-year E_FIX_YEAR)
+            right.id
+        } else {
+            let yesterday = old_ticket(&conn, &format!("{year}-01-01T10:00:00"));
+            let late = SaleOpts { replaces: Some(yesterday), ..SaleOpts::default() };
+            assert_eq!(sell(&mut conn, &user, &s, vec![line("Cable", 2, 690)], &cash(None), &late).unwrap_err().0, "E_VOID_OLD");
+            let owner = SaleOpts { any_day: true, ..late };
+            let (fixed, _) = sell(&mut conn, &user, &s, vec![line("Cable", 2, 690)], &cash(None), &owner).unwrap();
+            assert!(load(&conn, yesterday).unwrap().voided_at.is_some());
+            // it stays on the day it was sold: that day's cash and today's are untouched
+            assert_eq!(fixed.issued_at, load(&conn, yesterday).unwrap().issued_at);
+            assert!(fixed.number.starts_with(&format!("T{year}")), "{}", fixed.number);
+            fixed.id
+        };
 
         // never one of a closed year, a return, a sale that handed a repair
         // back, or across practice and real
@@ -2097,7 +2109,7 @@ mod tests {
         let back = refund(&mut conn, &user, &s, &back(sold.id, &[(sold.lines[0].id.unwrap(), 1)])).unwrap();
         assert_eq!(sell(&mut conn, &user, &s, vec![line("Funda", 1, 900)], &cash(None), &fix(back.id)).unwrap_err().0, "E_FIX_KIND");
         let practice = Settings { training: true, ..s.clone() };
-        assert_eq!(sell(&mut conn, &user, &practice, vec![line("Funda", 1, 900)], &cash(None), &fix(fixed.id)).unwrap_err().0, "E_FIX_TRAINING");
+        assert_eq!(sell(&mut conn, &user, &practice, vec![line("Funda", 1, 900)], &cash(None), &fix(training_target)).unwrap_err().0, "E_FIX_TRAINING");
         // and the list is of the mode the till is in
         let real = invoices(&conn, &InvoiceQuery::default()).unwrap().len();
         sell(&mut conn, &user, &practice, vec![line("Funda", 1, 900)], &cash(None), &SaleOpts { bill: true, ..SaleOpts::default() }).unwrap();
@@ -2541,5 +2553,50 @@ mod tests {
         let reloaded = load(&conn, rec.id).unwrap();
         assert!(reloaded.shop.name_only);
         assert_eq!(reloaded.doc_title, "ALBARÁN");
+    }
+
+    #[test]
+    fn v1172_mixed_machine_split_set_payment_and_refund_guards() {
+        let (mut conn, user, mut s) = setup();
+        s.machines = vec![
+            crate::settings::Machine { id: 1, name: "BBVA".into(), card: true, ..crate::settings::Machine::default() },
+            crate::settings::Machine { id: 2, name: "SumUp".into(), card: true, ..crate::settings::Machine::default() },
+        ];
+        s.card_machine = 1;
+        let splits = PaymentSplits { cash_cents: 1000, card_cents: 2000, bizum_cents: 0, transfer_cents: 0 };
+        let pay = PaymentIn { method: "mixed".into(), tendered_cents: None, machine: Some(2), splits: Some(splits) };
+        let t = finalize(&mut conn, &user, &s, vec![line("Pantalla", 1, 3000)], &pay).unwrap();
+        assert_eq!(t.payment.machine, Some(2));
+        let day = t.issued_at[..10].to_string();
+        let range = crate::reports::Range { from: day.clone(), to: day };
+        let rows = crate::book::rows(&conn, &range, false, false).unwrap();
+        assert_eq!(rows[0].splits, Some(splits));
+        assert_eq!(rows[0].machine, Some(2));
+        let bsum = crate::book::summary(&rows);
+        assert_eq!((bsum.cash_cents, bsum.card_cents, bsum.drawer_cents), (1000, 2000, 1000));
+        assert_eq!(bsum.machines, vec![crate::book::MachineSum { id: 2, sales_cents: 2000, recharge_cents: 0, count: 1 }]);
+        // Thermal ticket and compact report summary name the card machine
+        let txt = crate::layout::plain(&crate::layout::record(&t, &s, false, false), 48);
+        assert!(txt.contains("SumUp"), "{txt}");
+        let compact = crate::layout::mixed_summary(&s, &splits, t.payment.machine);
+        assert!(compact.contains("Ef. 10,00") && compact.contains("SumUp 20,00"), "{compact}");
+        // set_payment refuses switching to "mixed", allows switching mixed -> card on machine 1
+        assert_eq!(set_payment(&mut conn, &s, t.id, "mixed", None, "Ana").unwrap_err().0, "E_INVALID:method");
+        set_payment(&mut conn, &s, t.id, "card", Some(1), "Ana").unwrap();
+        let moved = load(&conn, t.id).unwrap();
+        assert_eq!((moved.payment.method.as_str(), moved.payment.machine, moved.payment.splits), ("card", Some(1), None));
+        let rows2 = crate::book::rows(&conn, &range, false, false).unwrap();
+        assert_eq!(rows2[0].splits, None);
+        let bsum2 = crate::book::summary(&rows2);
+        assert_eq!(bsum2.machines, vec![crate::book::MachineSum { id: 1, sales_cents: 3000, recharge_cents: 0, count: 1 }]);
+        // refund refuses "mixed", and cash -> card refund resolves active card machine
+        let c_pay = PaymentIn { method: "cash".into(), tendered_cents: Some(1000), machine: None, splits: None };
+        let cash_t = finalize(&mut conn, &user, &s, vec![line("Funda", 1, 1000)], &c_pay).unwrap();
+        let lid = cash_t.lines[0].id.unwrap();
+        let bad_ref = RefundIn { id: cash_t.id, lines: vec![RefundLine { line_id: lid, qty: 1 }], method: "mixed".into(), reason: String::new(), clock_ok: false, restock: false, client_id: None };
+        assert_eq!(refund(&mut conn, &user, &s, &bad_ref).unwrap_err().0, "E_INVALID:method");
+        let card_ref = RefundIn { method: "card".into(), ..bad_ref };
+        let ref_rec = refund(&mut conn, &user, &s, &card_ref).unwrap();
+        assert_eq!((ref_rec.payment.method.as_str(), ref_rec.payment.machine), ("card", Some(1)));
     }
 }

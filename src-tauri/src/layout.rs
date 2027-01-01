@@ -10,7 +10,7 @@ use crate::money::{div_round, fmt, fmt_rate};
 use crate::repairs::Repair;
 use crate::reports::Summary;
 use crate::settings::Settings;
-use crate::tickets::{compute, now, Customer, Payment, SaleLine, ShopInfo, TicketRecord, Totals, VatView};
+use crate::tickets::{compute, now, Customer, Payment, PaymentSplits, SaleLine, ShopInfo, TicketRecord, Totals, VatView};
 use crate::verifactu;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -696,14 +696,31 @@ pub fn ticket(v: &TicketView, s: &Settings, logo: bool) -> Vec<Line> {
     let show_pay = v.shop.show_payment.unwrap_or(true) || fiscal_customer;
     if show_pay {
         if let Some(p) = v.payment {
+            let card_lbl_owned;
+            let card_lbl = if let Some(m) = p.machine.filter(|_| s.several_machines()) {
+                card_lbl_owned = format!("Tarjeta ({})", s.machine_name(m));
+                card_lbl_owned.as_str()
+            } else {
+                "Tarjeta"
+            };
             if refund {
-                d.pair(refund_label(&p.method), &fmt(p.tendered_cents.abs()), false, Size::Normal);
+                let lbl = if p.method == "card" {
+                    if let Some(m) = p.machine.filter(|_| s.several_machines()) {
+                        format!("Devuelto en {}", s.machine_name(m))
+                    } else {
+                        refund_label(&p.method).to_string()
+                    }
+                } else {
+                    refund_label(&p.method).to_string()
+                };
+                d.pair(&lbl, &fmt(p.tendered_cents.abs()), false, Size::Normal);
             } else if p.method == "mixed" {
                 d.pair(method_label(&p.method), &fmt(p.tendered_cents), false, Size::Normal);
                 if let Some(sp) = p.splits {
+                    let mixed_card_lbl = format!("  {card_lbl}");
                     for (lbl, c) in [
                         ("  Efectivo", sp.cash_cents),
-                        ("  Tarjeta", sp.card_cents),
+                        (mixed_card_lbl.as_str(), sp.card_cents),
                         ("  Bizum", sp.bizum_cents),
                         ("  Transferencia", sp.transfer_cents),
                     ] {
@@ -713,7 +730,8 @@ pub fn ticket(v: &TicketView, s: &Settings, logo: bool) -> Vec<Line> {
                     }
                 }
             } else {
-                d.pair(method_label(&p.method), &fmt(p.tendered_cents), false, Size::Normal);
+                let lbl = if p.method == "card" { card_lbl } else { method_label(&p.method) };
+                d.pair(lbl, &fmt(p.tendered_cents), false, Size::Normal);
                 // the change, when there was any to give
                 if p.method == "cash" && p.change_cents != 0 {
                     d.pair("Cambio", &fmt(p.change_cents), false, Size::Normal);
@@ -1002,7 +1020,32 @@ pub fn summary(sum: &Summary, day: &book::Summary, from: &str, to: &str, s: &Set
     summary_detailed(sum, day, &[], from, to, s, user, false)
 }
 
+pub fn mixed_summary(s: &Settings, sp: &PaymentSplits, machine: Option<i64>) -> String {
+    let card_name = machine.filter(|_| s.several_machines()).map(|m| s.machine_name(m)).unwrap_or("Tarj.");
+    let mut parts = Vec::new();
+    if sp.cash_cents != 0 {
+        parts.push(format!("Ef. {}", fmt(sp.cash_cents)));
+    }
+    if sp.card_cents != 0 {
+        parts.push(format!("{card_name} {}", fmt(sp.card_cents)));
+    }
+    if sp.bizum_cents != 0 {
+        parts.push(format!("Bizum {}", fmt(sp.bizum_cents)));
+    }
+    if sp.transfer_cents != 0 {
+        parts.push(format!("Transf. {}", fmt(sp.transfer_cents)));
+    }
+    if parts.is_empty() {
+        method_label("mixed").to_string()
+    } else {
+        format!("Mixto: {}", parts.join(" + "))
+    }
+}
+
 fn short_pay(s: &Settings, r: &book::Row) -> String {
+    if let Some(sp) = r.splits {
+        return mixed_summary(s, &sp, r.machine);
+    }
     let base = method_label(&r.method);
     if let Some(m) = r.machine {
         if r.source == "recharge" || r.method != "card" || s.several_machines() {

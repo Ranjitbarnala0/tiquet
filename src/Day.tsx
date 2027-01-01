@@ -32,7 +32,7 @@ import { ReportPrintModal } from './ReportPrint';
 import { Reports } from './Reports';
 import { ShareDialog } from './Share';
 import { useToast } from './toast';
-import type { DayGone, DayList, DayRow, Logo, Method, PartnerBundle, PLine, Settings, TicketRecord, User } from './types';
+import type { DayGone, DayList, DayRow, Logo, Method, PartnerBundle, PaymentSplits, PLine, Settings, TicketRecord, User } from './types';
 import { Empty, Field, Modal, Segmented } from './ui';
 import { aeatText } from './Verifactu';
 
@@ -60,8 +60,21 @@ export function MethodIcon({ m }: { m: Method }) {
   return <Icon size={16} className="method-icon" aria-label={methodName(m)} />;
 }
 
+function splitSummary(s: Settings, sp: PaymentSplits, machine?: number | null, several = s.machines.length > 1): string {
+  const cardLabel = several && machine ? machineName(s, machine) : tr('Tarjeta', 'Card');
+  return [
+    sp.cashCents ? `${tr('Efectivo', 'Cash')} ${eur(sp.cashCents)}` : '',
+    sp.cardCents ? `${cardLabel} ${eur(sp.cardCents)}` : '',
+    sp.bizumCents ? `Bizum ${eur(sp.bizumCents)}` : '',
+    sp.transferCents ? `${tr('Transferencia', 'Transfer')} ${eur(sp.transferCents)}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 // how a line was paid, with its machine where that tells something
 function payLabel(s: Settings, r: DayRow): string {
+  if (r.splits) return `${tr('Mixto', 'Mixed')}: ${splitSummary(s, r.splits, r.machine)}`;
   const show = r.machine && (r.source === 'recharge' || r.method !== 'card' || s.machines.length > 1);
   if (!show) return methodName(r.method);
   return r.method === 'card' && r.source !== 'recharge' ? machineName(s, r.machine) : `${methodName(r.method)} · ${machineName(s, r.machine)}`;
@@ -70,6 +83,9 @@ function payLabel(s: Settings, r: DayRow): string {
 const rowKey = (r: DayRow) => `${r.source}-${r.id}`;
 const isTicket = (r: DayRow) => r.source === 'ticket';
 const isSale = (r: DayRow) => isTicket(r) || r.source === 'sale';
+const hasCash = (r: DayRow) => isSale(r) && (r.splits ? r.splits.cashCents !== 0 : r.method === 'cash');
+const hasCard = (r: DayRow) => isSale(r) && (r.splits ? r.splits.cardCents !== 0 : r.method === 'card');
+const rowMachine = (r: DayRow) => (r.source === 'expense' ? null : r.splits ? (r.splits.cardCents !== 0 ? (r.machine ?? 0) : null) : (r.machine ?? (r.method === 'card' ? 0 : null)));
 const unprinted = (r: DayRow) => r.printed === 'none' || r.printed === 'failed';
 
 // "1 venta", "3 ventas"
@@ -94,15 +110,19 @@ function stacks(rows: DayRow[], s: Settings): Stack[] {
         ? ['expense', 900, 'expense', tr('Gastos', 'Expenses')]
         : r.source === 'recharge'
           ? ['recharge', 800, 'recharge', tr('Recargas', 'Recharges')]
-          : r.method === 'cash'
-            ? ['cash', 0, 'cash', tr('Efectivo', 'Cash')]
-            : r.method === 'card'
-              ? several && r.machine
-                ? [`card${r.machine}`, 100 + r.machine, 'card', `${tr('Tarjeta', 'Card')} · ${machineName(s, r.machine)}`]
-                : ['card', 100, 'card', tr('Tarjeta', 'Card')]
-              : r.method === 'bizum'
-                ? ['bizum', 700, 'bizum', 'Bizum']
-                : ['other', 750, '', tr('Otros', 'Other')];
+          : r.splits
+            ? ['mixed', 720, 'other', tr('Pago mixto', 'Mixed payment')]
+            : r.method === 'cash'
+              ? ['cash', 0, 'cash', tr('Efectivo', 'Cash')]
+              : r.method === 'card'
+                ? several && r.machine
+                  ? [`card${r.machine}`, 100 + r.machine, 'card', `${tr('Tarjeta', 'Card')} · ${machineName(s, r.machine)}`]
+                  : ['card', 100, 'card', tr('Tarjeta', 'Card')]
+                : r.method === 'bizum'
+                  ? ['bizum', 700, 'bizum', 'Bizum']
+                  : r.method === 'transfer'
+                    ? ['transfer', 740, 'other', tr('Transferencia', 'Transfer')]
+                    : ['other', 750, 'other', tr('Otros', 'Other')];
     const stack = found.get(key) ?? { key, rank, dot, label, rows: [] };
     stack.rows.push(r);
     found.set(key, stack);
@@ -189,7 +209,7 @@ export function Day(props: {
 function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat }: { user: User; settings: Settings; logo: Logo | null; hiddenSections?: Set<string>; onSetupPrinter?: () => void; onRepeat: (t: TicketRecord, correct: boolean) => void }) {
   const toast = useToast();
   const admin = user.role === 'admin';
-  const today = isoDate(new Date());
+  const [today, setToday] = useState(() => isoDate(new Date()));
   const [preset, setPreset] = useState<Preset>('day');
   const [range, setRange] = useState(() => presetRange('day'));
   const [filter, setFilter] = useState<Filter>('all');
@@ -215,15 +235,27 @@ function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat 
   const gone = filter === 'gone';
 
   const load = useCallback(() => {
+    const nowDay = isoDate(new Date());
+    if (nowDay !== today) {
+      setToday(nowDay);
+      if (preset !== 'custom' && range.to === today && (preset !== 'day' || range.from === today)) {
+        setRange(presetRange(preset));
+        return;
+      }
+    }
     call<DayList>('day.list', { ...range, deleted: gone })
       .then(setData)
       .catch((e) => toast.error(errorText(e)));
-  }, [range, gone, toast]);
+  }, [today, preset, range, gone, toast]);
 
   useEffect(() => {
     load();
     const t = setInterval(load, 30_000);
-    return () => clearInterval(t);
+    window.addEventListener('focus', load);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('focus', load);
+    };
   }, [load]);
 
   const rows = data?.rows ?? [];
@@ -232,8 +264,8 @@ function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat 
     () => ({
       all: alive.length,
       sales: alive.filter(isSale).length,
-      cash: alive.filter((r) => isSale(r) && r.method === 'cash').length,
-      card: alive.filter((r) => isSale(r) && r.method === 'card').length,
+      cash: alive.filter(hasCash).length,
+      card: alive.filter(hasCard).length,
       recharges: alive.filter((r) => r.source === 'recharge').length,
       expenses: alive.filter((r) => r.source === 'expense' || r.costCents !== 0).length,
       unprinted: alive.filter((r) => isTicket(r) && unprinted(r)).length,
@@ -247,15 +279,15 @@ function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat 
       const fits = {
         all: !r.gone,
         sales: !r.gone && isSale(r),
-        cash: !r.gone && isSale(r) && r.method === 'cash',
-        card: !r.gone && isSale(r) && r.method === 'card',
+        cash: !r.gone && hasCash(r),
+        card: !r.gone && hasCard(r),
         recharges: !r.gone && r.source === 'recharge',
         expenses: !r.gone && (r.source === 'expense' || r.costCents !== 0),
         unprinted: !r.gone && isTicket(r) && unprinted(r),
         gone: r.gone,
       }[filter];
       if (!fits) return false;
-      if (onMachine !== null && (r.source === 'expense' || (r.machine ?? (r.method === 'card' ? 0 : null)) !== onMachine)) return false;
+      if (onMachine !== null && rowMachine(r) !== onMachine) return false;
       if (!needle) return true;
       return `${r.concept} ${r.number ?? ''} ${r.supplier} ${r.byName} ${eur(Math.abs(r.cents))}`.toLowerCase().includes(needle);
     });
@@ -486,8 +518,18 @@ function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat 
   const pick = (f: Filter) => setFilter(filter === f ? 'all' : f);
   const stat = (f: Filter) => ({ className: `day-stat${filter === f ? ' on' : ''}`, onClick: () => pick(f), 'aria-pressed': filter === f });
 
-  // what a line adds up to here: among the expenses, what it counts as one
-  const worth = (r: DayRow) => (filter === 'expenses' && r.source !== 'expense' ? -r.costCents : r.cents);
+  // what a line adds up to here: among the expenses, what it counts as one;
+  // under a cash/card/machine filter, a mixed sale shows only that part
+  const worth = (r: DayRow) =>
+    filter === 'expenses' && r.source !== 'expense'
+      ? -r.costCents
+      : onMachine !== null && r.splits
+        ? r.splits.cardCents
+        : filter === 'cash' && r.splits
+          ? r.splits.cashCents
+          : filter === 'card' && r.splits
+            ? r.splits.cardCents
+            : r.cents;
 
   const line = (r: DayRow) => {
     const Icon = r.source === 'expense' ? ShoppingCart : r.source === 'recharge' ? SmartphoneCharging : ReceiptText;
@@ -842,7 +884,13 @@ function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat 
                     </p>
                   )}
                   <p className="muted">
-                    {dateTime(t.issuedAt)} · {t.userName} · {t.payment.machine && several ? machineName(settings, t.payment.machine) : methodName(t.payment.method)} · {eur(t.totalCents)}
+                    {dateTime(t.issuedAt)} · {t.userName} ·{' '}
+                    {t.payment.splits
+                      ? `${methodName('mixed')} (${splitSummary(settings, t.payment.splits, t.payment.machine, several)})`
+                      : t.payment.machine && several
+                        ? machineName(settings, t.payment.machine)
+                        : methodName(t.payment.method)}{' '}
+                    · {eur(t.totalCents)}
                   </p>
                   {t.refundOf && (
                     <p className="ref-note">
