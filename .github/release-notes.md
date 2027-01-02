@@ -1,10 +1,16 @@
-Download `Tiquet_1.17.2_x64-setup.exe` below and run it. Runs on Windows 10 and 11 (64-bit) and needs no administrator rights. Built and tested on a clean GitHub Windows machine, not on a developer's PC.
+Download `Tiquet_1.17.3_x64-setup.exe` below and run it. Runs on Windows 10 and 11 (64-bit) and needs no administrator rights. Built and tested on a clean GitHub Windows machine, not on a developer's PC.
 
 The installer is not code-signed yet: if Windows says "Windows protected your PC", click **More info** and then **Run anyway**.
 
 **Upgrading:** from 1.8.2 or later there is nothing to do, Tiquet updates itself when the till is free. **From 1.3 to 1.8.1:** Tiquet offers this version by itself; press **Actualizar ahora** once. **From 1.0, 1.1 or 1.2:** run this installer once over the old version. The database upgrades itself on first start, after a copy of it is kept.
 
-New in 1.17.2: **expenses always visible on `Venta`, mixed payments split across card machines and cash everywhere, and 14 deep-audit bug fixes.**
+New in 1.17.3: **edit earlier-day bills/tickets from `Hoy`, fixed Expense amount box visibility, and clean `Resto` placement in mixed payments.**
+
+- **Edit 1-day-old (and earlier-day) tickets & bills directly from `Hoy`.** Fixed `Day.tsx` hiding the **Editar** button on any ticket or bill older than today even for the owner with VERI\*FACTU off. Admins can now edit earlier-day sales and bills directly from `Hoy` (keeping the original date/time and gap-free numbering, without affecting another day's cash drawer). In January, late-December bills from the previous year can also be corrected while VERI\*FACTU is off (`T2026` / `TF2026` series preserved).
+- **Fixed `Gasto` (Expense) amount input box.** In `v1.17.2`, adding `Bizum` and `Transferencia` beside the amount input inside `.quick-line` squeezed the input box so digits were hidden while typing. The amount box now spans the full width of the modal above a clean full-width row of payment method buttons.
+- **Fixed mixed-payment `Resto` button overlapping `€`.** Moved the 1-click **Resto** button out of `.money-input` into the field label row above each split input in `Venta` and `Facturas`, keeping every amount clear and readable.
+
+Also in 1.17.2: **expenses always visible on `Venta`, mixed payments split across card machines and cash everywhere, and 14 deep-audit bug fixes.**
 
 - **Expenses (`Gastos`) and `Queda` are never clipped off-screen on `Venta`.** At 1366 px laptop resolution with multiple card machines, `.board` and the bottom `DayStrip` previously overflowed horizontally, hiding `Gastos` and `Queda` behind scrollbars. Now `.board` wraps cleanly into a balanced grid (`3×2` / `4×2` when ≥ 6 columns, single tall row on wide ≥ 1650 px screens) and `DayStrip` wraps seamlessly so every column and total—including **Gastos**, **Bizum**, **Transf.**, and **Queda**—stays visible at all times.
 - **Mixed payments now appear inside each selected card machine, Cash, Bizum, and Transfer column.** Previously `Board.tsx` dumped every mixed sale into `Transf. / Mixto` while the bottom totals split it by machine. Now every column, `Hoy` (`Efectivo` / `Tarjeta` / `Por máquina` filters, counts, row amounts, and detail header), thermal receipts, A4 sales sheets, thermal batch reports, and CSV exports reconcile to the exact cent with per-machine split breakdowns.

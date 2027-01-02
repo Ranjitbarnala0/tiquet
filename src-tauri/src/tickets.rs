@@ -1260,7 +1260,7 @@ pub fn sell(
         return Ok((was, true));
     }
     if let Some(old) = opts.replaces {
-        fixable(&tx, old, s)?;
+        fixable(&tx, old, s, opts.any_day)?;
     }
     if c.at.is_none() {
         c.at = correction_time(&tx, s, opts.replaces)?;
@@ -1281,7 +1281,7 @@ pub fn sell(
 // real), of this year, with no repair handed back on it. A return, a sale
 // that delivered a repair, or one of a closed year is put right with a
 // return in Hoy instead. (void_in then checks the day and live returns.)
-fn fixable(conn: &Connection, id: i64, s: &Settings) -> Result<()> {
+fn fixable(conn: &Connection, id: i64, s: &Settings, any_day: bool) -> Result<()> {
     let row: Option<(String, bool, String, i64)> = conn
         .query_row(
             "SELECT kind, training, issued_at,
@@ -1300,7 +1300,12 @@ fn fixable(conn: &Connection, id: i64, s: &Settings) -> Result<()> {
     if kind != "sale" || repairs > 0 {
         return fail("E_FIX_KIND");
     }
-    if issued.get(..4) != now().get(..4) {
+    let today = now();
+    let cur_year: i32 = today.get(..4).and_then(|y| y.parse().ok()).unwrap_or(0);
+    let cur_month: u32 = today.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(0);
+    let old_year: i32 = issued.get(..4).and_then(|y| y.parse().ok()).unwrap_or(-1);
+    let prev_year_jan = any_day && cur_month == 1 && old_year == cur_year - 1;
+    if old_year != cur_year && !prev_year_jan {
         return fail("E_FIX_YEAR");
     }
     Ok(())
@@ -2084,9 +2089,30 @@ mod tests {
         // a bill from an earlier day: only when the caller may (the owner,
         // VERI*FACTU off), never by default
         let year = &now()[..4];
-        let training_target = if now()[5..10] == *"01-01" {
-            // Jan 1 has no earlier day in the same year (previous day is closed-year E_FIX_YEAR)
-            right.id
+        let training_target = if now()[5..10] == *"01-01" || now()[5..7] == *"01" {
+            // In January, an owner (any_day, VERI*FACTU off) can also correct a
+            // late-December bill from the previous year; it stays in that year's series.
+            let prev_year: i32 = year.parse::<i32>().unwrap() - 1;
+            let dec = old_ticket(&conn, &format!("{prev_year}-12-31T18:00:00"));
+            let late = SaleOpts { replaces: Some(dec), ..SaleOpts::default() };
+            assert_eq!(sell(&mut conn, &user, &s, vec![line("Cable", 2, 690)], &cash(None), &late).unwrap_err().0, "E_FIX_YEAR");
+            let owner = SaleOpts { any_day: true, ..late };
+            let (fixed_dec, _) = sell(&mut conn, &user, &s, vec![line("Cable", 2, 690)], &cash(None), &owner).unwrap();
+            assert!(load(&conn, dec).unwrap().voided_at.is_some());
+            assert_eq!(fixed_dec.issued_at, load(&conn, dec).unwrap().issued_at);
+            assert!(fixed_dec.number.starts_with(&format!("T{prev_year}")), "{}", fixed_dec.number);
+            if now()[5..10] != *"01-01" {
+                let yesterday = old_ticket(&conn, &format!("{year}-01-01T10:00:00"));
+                let y_late = SaleOpts { replaces: Some(yesterday), ..SaleOpts::default() };
+                assert_eq!(sell(&mut conn, &user, &s, vec![line("Cable", 2, 690)], &cash(None), &y_late).unwrap_err().0, "E_VOID_OLD");
+                let y_fix = SaleOpts { any_day: true, ..y_late };
+                let (fixed_y, _) = sell(&mut conn, &user, &s, vec![line("Cable", 2, 690)], &cash(None), &y_fix).unwrap();
+                assert!(load(&conn, yesterday).unwrap().voided_at.is_some());
+                assert_eq!(fixed_y.issued_at, load(&conn, yesterday).unwrap().issued_at);
+                fixed_y.id
+            } else {
+                fixed_dec.id
+            }
         } else {
             let yesterday = old_ticket(&conn, &format!("{year}-01-01T10:00:00"));
             let late = SaleOpts { replaces: Some(yesterday), ..SaleOpts::default() };

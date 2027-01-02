@@ -490,9 +490,16 @@ function Moves({ user, settings, logo, hiddenSections, onSetupPrinter, onRepeat 
   const t = detail && ticketId === detail.ticket.id ? detail.ticket : undefined;
   const fixes = t ? payOptions({ ...settings, payBizum: true }, t.payment) : [];
   const returnable = t ? t.kind === 'sale' && !t.voidedAt && t.lines.some((l) => l.qty > (l.refunded ?? 0)) : false;
-  // a sale of today is corrected in a new one that replaces it; a repair or a
-  // return already made is tied to this ticket
-  const correctable = t ? t.kind === 'sale' && !t.voidedAt && t.issuedAt.slice(0, 10) === today && t.lines.every((l) => !l.repairId) && !t.refunds.some((r) => !r.voided) : false;
+  // a sale of today (or an earlier day for the owner while VERI*FACTU is off)
+  // is corrected in a new one that replaces it; a repair or a return already
+  // made is tied to this ticket. Previous-year bills stay editable in January
+  // while VERI*FACTU is off.
+  const nowDate = new Date();
+  const curYear = nowDate.getFullYear();
+  const mayAnyDay = admin && (data?.anyDay ?? settings.verifactu === 'off');
+  const ticketYear = t ? Number(t.issuedAt.slice(0, 4)) : 0;
+  const inFixWindow = t ? ticketYear === curYear || (mayAnyDay && nowDate.getMonth() === 0 && ticketYear === curYear - 1) : false;
+  const correctable = t ? t.kind === 'sale' && !t.voidedAt && (t.issuedAt.slice(0, 10) === today || mayAnyDay) && inFixWindow && t.lines.every((l) => !l.repairId) && !t.refunds.some((r) => !r.voided) : false;
   const onPaper = t ? t.prints.some((p) => p.status !== 'failed') : false;
   const lastPrint = t?.prints[t.prints.length - 1];
   const printedTimes = t ? t.prints.filter((p) => p.status === 'printed' || p.status === 'sent').length : 0;

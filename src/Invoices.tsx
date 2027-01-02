@@ -152,16 +152,20 @@ function mayVoid(t: TicketRecord, user: User, settings: Settings) {
   return settings.bookStaffDelete && t.userName === user.name && today;
 }
 
-// and what a correction may replace (tickets.rs fixable): a sale of this
-// year with no repair handed back and no live return on it. Anything else is
-// put right with a return in Hoy.
+// and what a correction may replace (tickets.rs fixable): a live sale with
+// no repair handed back and no live return on it. Previous-year bills can
+// also be corrected during January by the owner while VERI*FACTU is off.
 function canFix(t: TicketRecord, user: User, settings: Settings) {
+  const now = new Date();
+  const curYear = now.getFullYear();
+  const ticketYear = Number(t.issuedAt.slice(0, 4));
+  const inFixWindow = ticketYear === curYear || (now.getMonth() === 0 && ticketYear === curYear - 1 && user.role === 'admin' && settings.verifactu === 'off');
   return (
     mayVoid(t, user, settings) &&
     t.kind === 'sale' &&
     !t.lines.some((l) => l.repairId) &&
     !t.refunds.some((r) => !r.voided) &&
-    t.issuedAt.slice(0, 4) === String(new Date().getFullYear())
+    inFixWindow
   );
 }
 
@@ -1074,7 +1078,22 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
                   const curVal = splits[`${key}Cents`];
                   const nextVal = curVal + rem;
                   return (
-                    <Field key={key} label={label}>
+                    <div key={key} className="field">
+                      <div className="split-field-head">
+                        <span className="field-label">{label}</span>
+                        {rem !== 0 && nextVal >= 0 && (
+                          <button
+                            type="button"
+                            className="split-resto"
+                            onClick={() => {
+                              if (key === 'cash') splitCashAuto.current = false;
+                              setSplitText((cur) => ({ ...cur, [key]: nextVal > 0 ? fmt(nextVal) : '' }));
+                            }}
+                          >
+                            {tr('Resto', 'Rest')}
+                          </button>
+                        )}
+                      </div>
                       <div className="money-input">
                         <input
                           value={splitText[key]}
@@ -1100,21 +1119,9 @@ function BillEditor({ settings, products, logo, from, onDone, onCancel, onSetupP
                           placeholder="0,00"
                           inputMode="decimal"
                         />
-                        {rem !== 0 && nextVal >= 0 && (
-                          <button
-                            type="button"
-                            className="split-resto"
-                            onClick={() => {
-                              if (key === 'cash') splitCashAuto.current = false;
-                              setSplitText((cur) => ({ ...cur, [key]: nextVal > 0 ? fmt(nextVal) : '' }));
-                            }}
-                          >
-                            {tr('Resto', 'Rest')}
-                          </button>
-                        )}
                         <span>€</span>
                       </div>
-                    </Field>
+                    </div>
                   );
                 })}
               </div>

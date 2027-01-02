@@ -503,14 +503,22 @@
   border-radius: 12px;
 }
 
+.split-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .split-resto {
   flex: none;
-  padding: 2px 7px;
+  padding: 1px 7px;
   border: 1px solid var(--line-2);
   border-radius: 7px;
   background: var(--hover);
   color: var(--ink-2);
-  font: 600 11.5px var(--font);
+  font: 600 11px var(--font);
+  line-height: 1.4;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1366,10 +1374,25 @@ input.machine-name {
 }
 
 .quick-line {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
   gap: 10px;
+}
+
+.quick-line .money-input.big {
+  width: 100%;
+}
+
+.quick-line .segmented {
+  width: 100%;
+  align-self: stretch;
+}
+
+.quick-line .segmented button {
+  flex: 1 1 auto;
+  padding: 0 10px;
+  white-space: nowrap;
 }
 
 .quick-input {

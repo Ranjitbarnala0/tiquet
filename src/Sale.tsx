@@ -2115,8 +2115,23 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
                       const curVal = splits[`${key}Cents`];
                       const nextVal = curVal + rem;
                       return (
-                        <label key={key} className="field">
-                          <span className="field-label">{label}</span>
+                        <div key={key} className="field">
+                          <div className="split-field-head">
+                            <span className="field-label">{label}</span>
+                            {rem !== 0 && nextVal >= 0 && (
+                              <button
+                                type="button"
+                                className="split-resto"
+                                onMouseDown={keep}
+                                onClick={() => {
+                                  if (key === 'cash') splitCashAuto.current = false;
+                                  setSplitText((cur) => ({ ...cur, [key]: nextVal > 0 ? fmt(nextVal) : '' }));
+                                }}
+                              >
+                                {tr('Resto', 'Rest')}
+                              </button>
+                            )}
+                          </div>
                           <div className="money-input">
                             <input
                               value={splitText[key]}
@@ -2142,22 +2157,9 @@ export function Sale({ cartKey, active, admin, incoming, onCatalogue, settings, 
                               placeholder="0,00"
                               inputMode="decimal"
                             />
-                            {rem !== 0 && nextVal >= 0 && (
-                              <button
-                                type="button"
-                                className="split-resto"
-                                onMouseDown={keep}
-                                onClick={() => {
-                                  if (key === 'cash') splitCashAuto.current = false;
-                                  setSplitText((cur) => ({ ...cur, [key]: nextVal > 0 ? fmt(nextVal) : '' }));
-                                }}
-                              >
-                                {tr('Resto', 'Rest')}
-                              </button>
-                            )}
                             <span>€</span>
                           </div>
-                        </label>
+                        </div>
                       );
                     })}
                   </div>
